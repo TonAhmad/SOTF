@@ -1,0 +1,18 @@
+{
+  "zip": "../ReleaseBuild/MyMod.zip",
+  "readme": "README.md",
+  "changelog": "changelog-1.0.0.md",
+  "version": "1.0.0",
+  "slug": "my-mod",
+  "name": "My Mod",
+  "short": "One or two sentences that tell a player what they get. Mention multiplayer if it works there.",
+  "category": "gameplay",
+  "tags": ["crafting", "co-op"],
+  "license": "mit",
+  "multiplayerRole": "all_players",
+  "dedicatedServer": "unknown",
+  "images": [
+    ["screenshots/1-main.png", "What the first screenshot shows"],
+    ["screenshots/2-detail.png", "What the second screenshot shows"]
+  ]
+}

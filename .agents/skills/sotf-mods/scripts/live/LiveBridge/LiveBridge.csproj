@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <TargetFramework>net6</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <GameDir Condition="'$(GameDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Sons Of The Forest</GameDir>
+    </PropertyGroup>
+    <ItemGroup>
+        <Reference Include="$(GameDir)\_RedLoader\net6\RedLoader.dll;$(GameDir)\_RedLoader\net6\SonsSdk.dll;$(GameDir)\_RedLoader\Game\UnityEngine.CoreModule.dll;$(GameDir)\_RedLoader\Game\Il2Cppmscorlib.dll;$(GameDir)\_RedLoader\net6\Il2CppInterop.Runtime.dll" Private="false" />
+    </ItemGroup>
+    <ItemGroup>
+        <None Update="manifest.json" CopyToOutputDirectory="Always" />
+    </ItemGroup>
+    <Target Name="CopyToGame" AfterTargets="Build" Condition="'$(DisableCopyToGame)' != 'True' AND Exists('$(GameDir)')">
+        <Copy SourceFiles="$(OutputPath)$(AssemblyName).dll" DestinationFolder="$(GameDir)\Mods\" />
+        <Copy SourceFiles="$(OutputPath)manifest.json" DestinationFolder="$(GameDir)\Mods\$(AssemblyName)\" />
+    </Target>
+</Project>

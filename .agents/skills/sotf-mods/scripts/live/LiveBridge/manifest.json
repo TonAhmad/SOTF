@@ -1,0 +1,10 @@
+{
+  "id": "LiveBridge",
+  "name": "Live Bridge",
+  "author": "dev",
+  "version": "1.0.0",
+  "description": "Dev tool only, never ship it: runs Scripts/Live.dll in the running game every time the file changes.",
+  "type": "Mod",
+  "platform": "Universal",
+  "loaderVersion": "0.8.6"
+}

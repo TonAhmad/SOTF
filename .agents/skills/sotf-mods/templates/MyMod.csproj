@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFramework>net6</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>disable</Nullable>
+        <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+        <GameDir Condition="'$(GameDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Sons Of The Forest</GameDir>
+        <SolutionDir Condition="'$(SolutionDir)' == ''">$(MSBuildProjectDirectory)\</SolutionDir>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <Reference Include="Il2CppInterop.Common"><HintPath>$(GameDir)\_RedLoader\net6\Il2CppInterop.Common.dll</HintPath><Private>false</Private></Reference>
+        <Reference Include="Il2CppInterop.Runtime"><HintPath>$(GameDir)\_RedLoader\net6\Il2CppInterop.Runtime.dll</HintPath><Private>false</Private></Reference>
+        <Reference Include="RedLoader"><HintPath>$(GameDir)\_RedLoader\net6\RedLoader.dll</HintPath><Private>false</Private></Reference>
+        <Reference Include="SonsSdk"><HintPath>$(GameDir)\_RedLoader\net6\SonsSdk.dll</HintPath><Private>false</Private></Reference>
+        <Reference Include="0Harmony"><HintPath>$(GameDir)\_RedLoader\net6\0Harmony.dll</HintPath><Private>false</Private></Reference>
+        <Reference Include="Il2Cppmscorlib"><HintPath>$(GameDir)\_RedLoader\Game\Il2Cppmscorlib.dll</HintPath><Private>false</Private></Reference>
+        <Reference Include="Sons"><HintPath>$(GameDir)\_RedLoader\Game\Sons.dll</HintPath><Private>false</Private></Reference>
+        <Reference Include="Sons.Item"><HintPath>$(GameDir)\_RedLoader\Game\Sons.Item.dll</HintPath><Private>false</Private></Reference>
+        <Reference Include="Sons.Input"><HintPath>$(GameDir)\_RedLoader\Game\Sons.Input.dll</HintPath><Private>false</Private></Reference>
+        <Reference Include="Sons.Multiplayer"><HintPath>$(GameDir)\_RedLoader\Game\Sons.Multiplayer.dll</HintPath><Private>false</Private></Reference>
+        <Reference Include="Endnight"><HintPath>$(GameDir)\_RedLoader\Game\Endnight.dll</HintPath><Private>false</Private></Reference>
+        <Reference Include="bolt"><HintPath>$(GameDir)\_RedLoader\Game\bolt.dll</HintPath><Private>false</Private></Reference>
+        <Reference Include="bolt.user"><HintPath>$(GameDir)\_RedLoader\Game\bolt.user.dll</HintPath><Private>false</Private></Reference>
+        <Reference Include="Bolt.Unity"><HintPath>$(GameDir)\_RedLoader\Game\Bolt.Unity.dll</HintPath><Private>false</Private></Reference>
+        <Reference Include="udpkit"><HintPath>$(GameDir)\_RedLoader\Game\udpkit.dll</HintPath><Private>false</Private></Reference>
+        <Reference Include="FMOD.Unity"><HintPath>$(GameDir)\_RedLoader\Game\FMOD.Unity.dll</HintPath><Private>false</Private></Reference>
+        <Reference Include="Unity.InputSystem"><HintPath>$(GameDir)\_RedLoader\Game\Unity.InputSystem.dll</HintPath><Private>false</Private></Reference>
+        <Reference Include="Unity.Localization"><HintPath>$(GameDir)\_RedLoader\Game\Unity.Localization.dll</HintPath><Private>false</Private></Reference>
+        <Reference Include="UnityEngine"><HintPath>$(GameDir)\_RedLoader\Game\UnityEngine.dll</HintPath><Private>false</Private></Reference>
+        <Reference Include="UnityEngine.CoreModule"><HintPath>$(GameDir)\_RedLoader\Game\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
+        <Reference Include="UnityEngine.PhysicsModule"><HintPath>$(GameDir)\_RedLoader\Game\UnityEngine.PhysicsModule.dll</HintPath><Private>false</Private></Reference>
+        <Reference Include="UnityEngine.AnimationModule"><HintPath>$(GameDir)\_RedLoader\Game\UnityEngine.AnimationModule.dll</HintPath><Private>false</Private></Reference>
+        <Reference Include="UnityEngine.TerrainModule"><HintPath>$(GameDir)\_RedLoader\Game\UnityEngine.TerrainModule.dll</HintPath><Private>false</Private></Reference>
+        <Reference Include="UnityEngine.UI"><HintPath>$(GameDir)\_RedLoader\Game\UnityEngine.UI.dll</HintPath><Private>false</Private></Reference>
+        <Reference Include="UnityEngine.UIModule"><HintPath>$(GameDir)\_RedLoader\Game\UnityEngine.UIModule.dll</HintPath><Private>false</Private></Reference>
+    </ItemGroup>
+
+    <ItemGroup>
+        <None Update="manifest.json" CopyToOutputDirectory="Always" />
+        <None Remove="ReleaseBuild\**" />
+        <Compile Remove="ReleaseBuild\**" />
+    </ItemGroup>
+
+</Project>

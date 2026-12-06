@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project>
+    <Target Name="ModPaths">
+        <PropertyGroup>
+            <ModDll>$(OutputPath)$(AssemblyName).dll</ModDll>
+            <ModPdb>$(OutputPath)$(AssemblyName).pdb</ModPdb>
+            <ModManifest>$(OutputPath)manifest.json</ModManifest>
+            <ReleaseDir>$(SolutionDir)ReleaseBuild\</ReleaseDir>
+            <ReleaseModDir>$(SolutionDir)ReleaseBuild\$(AssemblyName)\</ReleaseModDir>
+        </PropertyGroup>
+    </Target>
+
+    <Target Name="CopyToGame" AfterTargets="Build" DependsOnTargets="ModPaths" Condition="'$(DisableCopyToGame)' != 'True'">
+        <Warning Text="GameDir '$(GameDir)' does not exist, the mod was not copied" Condition="!Exists('$(GameDir)')" />
+        <Warning Text="manifest.json is missing: RedLoader will not load the mod" Condition="!Exists('$(ModManifest)')" />
+        <Copy Condition="Exists('$(GameDir)')" SourceFiles="$(ModDll)" DestinationFolder="$(GameDir)\Mods\" />
+        <Copy Condition="Exists('$(GameDir)') AND Exists('$(ModPdb)')" SourceFiles="$(ModPdb)" DestinationFolder="$(GameDir)\Mods\" />
+        <Copy Condition="Exists('$(GameDir)') AND Exists('$(ModManifest)')" SourceFiles="$(ModManifest)" DestinationFolder="$(GameDir)\Mods\$(AssemblyName)\" />
+        <Message Importance="high" Text="Copied $(AssemblyName) to $(GameDir)\Mods" Condition="Exists('$(GameDir)')" />
+    </Target>
+
+    <Target Name="CreateReleaseZip" AfterTargets="Build" DependsOnTargets="ModPaths" Condition="'$(Configuration)' == 'Release'">
+        <RemoveDir Directories="$(ReleaseModDir)" />
+        <Copy SourceFiles="$(ModDll)" DestinationFolder="$(ReleaseModDir)Mods\" />
+        <Copy SourceFiles="$(ModManifest)" DestinationFolder="$(ReleaseModDir)Mods\$(AssemblyName)\" Condition="Exists('$(ModManifest)')" />
+        <Delete Files="$(ReleaseDir)$(AssemblyName).zip" />
+        <ZipDirectory SourceDirectory="$(ReleaseModDir)" DestinationFile="$(ReleaseDir)$(AssemblyName).zip" />
+        <Message Importance="high" Text="Release zip: $(ReleaseDir)$(AssemblyName).zip" />
+    </Target>
+</Project>

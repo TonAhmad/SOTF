@@ -1,0 +1,11 @@
+{
+  "id": "MyMod",
+  "name": "My Mod",
+  "author": "YourName",
+  "version": "1.0.0",
+  "description": "One or two sentences that say what the player gets.",
+  "loaderVersion": "0.8.6",
+  "type": "Mod",
+  "platform": "Universal",
+  "url": "https://sotf-mods.com/"
+}
