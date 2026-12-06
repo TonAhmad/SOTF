@@ -1,0 +1,72 @@
+# CombatSquad — Verified Game API Notes
+
+All types and members below were verified against the generated IL2CPP interop assemblies in `<GameDir>\_Redloader\Game\` and `<GameDir>\_Redloader\net6\` using `TypeDump` (RedLoader 0.8.6) and live `squad inspect` logs.
+
+## Assemblies & Types
+- **VailWorldSimulation** (`Sons.Ai.Vail.dll`, `Sons.Ai.Vail`):
+  - `VailWorldSimulation.Instance()`, `TryGetInstance(out VailWorldSimulation)`
+  - `InstantSpawnActor(VailActorTypeId typeId, Vector3 position, Quaternion rotation, State state, AreaMask areaMask, int variationId)`
+  - `VailActorTypeId.Robby = 9`, `VailActorTypeId.PlayerRobby = 100`
+  - `VailActorClassId.Cannibal = 1`, `Creepy = 2`, `Animal = 3`, `Other = 4`
+  - `FindWorldActor(int uniqueId)`, `FindRobbyActor()`, `GetAllActors()`, `RemoveActor(WorldSimActor)`
+  - `SetActorGpsLocator(WorldSimActor actor, bool active, int iconId)`
+  - `TryDropItem(VailActor actor, int itemId, Vector3 position, Quaternion rotation)`
+  - `GetPrefabForActorType(VailActorTypeId)`, `_robbyActors`, `_actorPools`
+- **WorldSimActor** (`Sons.Ai.Vail.dll`, `Sons.Ai.Vail`):
+  - `UniqueId`, `TypeId`, `ClassId`, `AlwaysRelevant` / `_alwaysRelevant`, `_outfitId`, `_position`, `_rotation`
+- **VailActorPools** (`Sons.Ai.Vail.dll`, `Sons.Ai.Vail`):
+  - `_poolsByType` (`List<PoolTypeList>`), `GetMaxActive(VailActorTypeId)`, `CreateActorPools()`
+  - `PoolTypeList`: `id` (`VailActorTypeId`), `maxActive` (`int`), `_actors` (`List<VailActor>`)
+- **VailActorManager** (`Sons.Ai.Vail.dll`, `Sons.Ai.Vail`):
+  - `GetActiveActors()`, `FindActiveActor(WorldSimActor)`, `RemoveActor(VailActor)`
+- **VailActor** (`Sons.Ai.Vail.dll`, `Sons.Ai.Vail`):
+  - `TypeId`, `ClassId`, `UniqueId`, `GetWorldSimActor()`, `Position()`, `Rotation()`
+  - `GetHealth()`, `GetMaxHealth()`, `IsDead()`, `IsDying()`, `DamageActor(float damage, bool preventDeath)`, `ForceDeath()`
+  - `SetCurrentState(State newState, bool initialState)`, `InterruptCurrentAction(InterruptReason)`, `ClearActiveAction()`
+  - `ChooseNextAction(Priority interruptPriority)` (returns `bool`), `IsValidStimuli(IStimuli)` (returns `bool`)
+  - `SetOutfitIndex(int)`, `GetOutfitIndex()`, `_actorVariations` (`VailActorVariations`)
+  - `_animator`, `_goalRotation`, `_meleeWeapons` (`List<MeleeWeapon>`), `SetPositionAndRotation(Vector3, Quaternion, bool)`
+- **VailActorVariations** (`Sons.Ai.Vail.dll`, `Sons.Ai.Vail`):
+  - `_outfits` (`List<Variation>`), `SetIndex(int)` — Verified on `Robby`: 11 outfits (`0=tactical(495)`, `1=tuxedo(492)`, `2=pyjamas(487)`, `3=leather jacket(493)`, `4=hoodie(490)`, `5=t-shirt(488)`, `6=suit(491)`, `7=leather jacket black(0)`, `8=spacesuit(639)`, `9=priest outfit(703)`, `10=flight attendant uniform(749)`).
+- **Robby** (`Sons.dll`, `Sons.Gameplay`):
+  - `_actor`, `_robbyRightHand`, `_axeHeld`, `_repairToolHeld`, `_injuredState` (`None=0, Injured=1, GettingUp=2`)
+  - `SetInjuredState(InjuredState)`, `SetRightHandHeld(RightHand)`, `ServerHelpUp(Transform)`
+  - `SetPlayerRaceClothingAndArmour(int race, List<int> clothingIds, int[] armourIds)`
+- **Wearable / Soldier Systems** (`Sons.dll`):
+  - `PlayerRaceSystem`: `ApplyRace(PlayerRace.Race)` (`White=0..LatinA=7`)
+  - `PlayerClothingSystem`: `WearClothingList(IEnumerable<int>)`
+  - `PlayerArmourSystem`: `WearArmourList(int[])`
+- **Verified Animator Params on Robby** (live `squad inspect`):
+  - Layers: `Base Layer(0)`, `UpperBody(1)`, `FullBody(2)`, `Additive(3)`
+  - Key params: `Speed(Float)`, `Attack(Bool)`, `Repair(Bool)`, `BuildFire(Bool)`, `ClearBrush(Bool)`, `CatchFish(Bool)`, `Emote(Bool)`, `EmoteType(Int)`, `Dying(Bool)`, `injured(Bool)`, `Hide(Bool)`, `Cower(Bool)`, `BackAway(Bool)`
+- **Structures & World Systems** (`Sons.dll`, `Sons.Item.dll`):
+  - `StructureCraftingNode`: `Start()`, `StructureCraftingSystem` (read before adding), `GetNextRequiredIngredientId()`, `TryAddIngredient(int, int, bool)`, `IsStructureComplete()`
+  - `StructureStorage`: `Awake()`, `_itemInstanceManager` (`ItemInstanceManager.TryAddItems(int, int, bool)`)
+  - `DryingRackScrewStructure`: `Awake()`, `_hookPoints`, `HasAvailableHooks()`, `Sons_Ai_Vail_Inventory_IVailDropTarget_TryAddItem(int, int)`
+  - `DryingRackHookPoint`: `_remainingCureTimeSeconds`
+  - `CookingSurface`: `Awake()`
+  - `ScrewStructureDestruction`: `Awake()`, `_structureHp`, `_currentHp`
+- **UI & Tactipad** (`Sons.dll`, `Sons.Gui.dll`, `SonsSdk.dll`):
+  - `LocalPlayer.RobbyInteraction.CreatePadAndPenIfNeeded()`, `ShowPadAndPen(bool)`
+  - `RobbyWorldUi`: `ClearMenu()`, `AddCarouselMenu(int)`, `AddMenuItem(int, int, string, int)`, `GetSelection(int)`, `SetOrderFinishedAction(Action)`, `SetOrderCanceledAction(Action)`, `Show(bool)`
+  - `SonsUiTools.CreateLinkUi(Transform, string, float, bool)`, `LinkUiElement.SetText(string)`
+  - `AnimationHashes`: `RobbyPadRaiseHash`, `RobbyPadLowerHash`
+- **Player & Vitals** (`Sons.dll`):
+  - `LocalPlayer.Vitals`: `GainNutrients(float, bool)`, `Hydrate(float, bool)`, `ApplyHealing(float)`
+  - `LocalPlayer.Inventory`: `StashRightHandItem(bool, bool, bool)`, `TryEquip(int, bool, bool, bool)`, `RightHandItem`
+- **FMOD & Impacts** (`FMOD.Unity.dll`, `Sons.Weapon.dll`):
+  - `FMOD_StudioSystem.TryGetInstance(out fmod, false)` -> `fmod.PlayOneShot(path, pos, null)`
+  - `ImpactEffectManager.SpawnBlood(pos, rot, vel, networkRep)`
+- **Doors, Gates & Hinges** (`Sons.Construction.dll`, `Sons.dll`):
+  - `Construction.DefensiveWallGateControl`: `IsOpen`, `State` (`Idle=0, IsOpening=1, IsClosing=2`), `OpenGate()`, `CloseGate()`
+  - `Construction.DefensiveWallGateInteraction`: `MpSync(DefensiveWallGateControl)`
+  - `Construction.DefensiveWallGateStructure`: `Awake()`, `OnPostLoad()`, `GateToggled(bool)`
+  - `Construction.DoorStructure`: `OnPostLoad()`, `OnElementsChanged()`, `IsLocked()`, `_isLocked`, `_cutEnabled`, `LockedDoorNavMeshCut(bool)`
+  - `Construction.ShutterControl`: `IsOpen`, `State`, `ToggleShutter()`
+  - `TheForest.World.AutomatedDoorSystem`: `Awake()`, `_locked`, `_state` (`Closed=0, Closing=1, Opened=2, Opening=3`), `StartOpening()`, `StartClosing()`
+  - `DoorGeneric`: `OpenDoor()`, `ShouldOpen`
+- **A* Pathfinding & Ranged Weapon Prefabs** (`AstarPathfindingProject.dll`, `Sons.Weapon.dll`, `Sons.Ai.Vail.dll`):
+  - `AstarPath.active`, `AstarPath.StartPath(Path, bool, bool)`, `AstarPath.GetNearest(Vector3, NNConstraint)`
+  - `ABPath.Construct(Vector3, Vector3, OnPathDelegate)`, `Path.IsDone()`, `Path.CompleteState` (`Complete=2, Partial=3`), `Path.vectorPath`
+  - `NNConstraint.Walkable`, `GraphMask.everything`, `VailActor.GetNavGraphMask()`, `VailActor.CheckAutoJump()`, `VailActor._animator` (`PointAtEnemies(Bool)`, `PushDoor(Bool)`)
+  - `Sons.Weapon.RangedWeapon._trajectoryPathPrefab`, `RangedWeaponController._gunShotAudioEvent`, `RangedWeaponController._muzzleFlashPrefab`, `MuzzleFlash.Fire()`

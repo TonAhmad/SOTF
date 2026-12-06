@@ -1,0 +1,10 @@
+bin/
+obj/
+ReleaseBuild/
+*.zip
+*.user
+*.pdb
+.vs/
+.idea/
+.run/
+*.DotSettings.user
