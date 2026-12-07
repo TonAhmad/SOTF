@@ -1,22 +1,29 @@
 using Pathfinding;
 using Sons.Ai.Vail;
-using Sons.Areas;
-using Sons.Physics;
 using UnityEngine;
 
 namespace CombatSquad.Core;
 
 public static class NavigationModule
 {
+    private const float WalkAnimSpeed = 0.30f;
+    private const float RunAnimSpeed = 0.88f;
     private const float WaypointReachDist = 1.25f;
-    private const float RepathInterval = 0.85f;
-    private const float RepathGoalShiftSqr = 6.25f;
-    private const float StuckCheckInterval = 1.50f;
+    private const float RepathInterval = 1.40f;
+    private const float RepathGoalShiftSqr = 9.0f;
+    private const float StuckCheckInterval = 1.60f;
     private const float StuckMoveThreshold = 0.45f;
     private const float ObstacleRayLength = 1.55f;
-    private const float SeparationRadius = 1.75f;
+    private const float SeparationRadius = 1.65f;
+    private const float ResumeDistancePadding = 2.80f;
 
-    public static bool NavigateToward(CompanionMember member, Vector3 destination, float stopDist, bool run, float dt)
+    public static bool NavigateToward(
+        CompanionMember member,
+        Vector3 destination,
+        float stopDist,
+        bool run,
+        float dt,
+        float hysteresisPadding = ResumeDistancePadding)
     {
         var actor = member?.LiveActor;
         if (actor == null) return false;
@@ -27,20 +34,34 @@ public static class NavigationModule
         Vector3 flatToGoal = new(toGoal.x, 0f, toGoal.z);
         float goalDist = flatToGoal.magnitude;
 
+        // Arrival hysteresis: once settled near a destination, stay completely still inside the deadzone
+        if (member.IsHoldingAtGoal)
+        {
+            if (goalDist <= stopDist + hysteresisPadding)
+            {
+                StopInPlace(anim);
+                return true;
+            }
+            member.IsHoldingAtGoal = false;
+        }
+
         if (goalDist <= stopDist)
         {
-            if (anim != null)
-            {
-                anim.SetFloat("Speed", 0f);
-                anim.SetBool("PushDoor", false);
-                anim.SetBool("Attack", false);
-            }
-            member.ClearNavPath();
+            EnterHoldState(member, destination, anim);
             return true;
         }
 
         PollPendingPath(member, pos);
         RequestPathIfNeeded(member, actor, pos, destination);
+
+        // If A* path reached its final walkable node near an obstructed object (log rack, wall, rock), stop calmly
+        if (member.PathWaypoints.Count > 0 &&
+            member.PathWaypointIndex >= member.PathWaypoints.Count &&
+            goalDist <= stopDist + 2.2f)
+        {
+            EnterHoldState(member, destination, anim);
+            return true;
+        }
 
         Vector3 steerTarget = PickCurrentWaypoint(member, pos, destination);
         Vector3 toWaypoint = steerTarget - pos;
@@ -51,26 +72,30 @@ public static class NavigationModule
         }
 
         Vector3 desiredDir = flatDir.sqrMagnitude > 0.001f ? flatDir.normalized : actor.transform.forward;
+        bool allowOuterGates = !member.IsBaseAnchored;
 
-        // Open any nearby player doors, defensive gates, or world doors before colliding with them
-        DoorController.TryOpenNearbyDoors(member, desiredDir);
+        // Open interior house doors always, and outer palisade gates only when not base-anchored
+        DoorController.TryOpenNearbyDoors(member, desiredDir, widerSearch: false, allowOuterGates: allowOuterGates);
 
-        // Local obstacle whisker avoidance + jump check
-        Vector3 avoidedDir = ApplyLocalAvoidance(actor, pos, desiredDir);
+        // Local obstacle whisker avoidance
+        Vector3 avoidedDir = ApplyLocalAvoidance(actor, pos, desiredDir, allowJump: run);
 
-        // Soft squadmate separation so soldiers fan out smoothly
+        // Soft squadmate separation while actively moving (never pushes parked idle soldiers)
         Vector3 sep = ComputeSquadSeparation(member, pos);
-        Vector3 combinedDir = avoidedDir + sep * 0.65f;
+        Vector3 combinedDir = avoidedDir + sep * 0.35f;
         combinedDir.y = 0f;
         if (combinedDir.sqrMagnitude < 0.001f) combinedDir = desiredDir;
         combinedDir.Normalize();
 
-        // Stuck detection + NavMesh escape recovery
-        combinedDir = HandleStuckRecovery(member, actor, pos, desiredDir, combinedDir);
+        // Stuck detection + calm settle fallback
+        if (!HandleStuckRecovery(member, actor, pos, goalDist, stopDist, desiredDir, allowOuterGates, anim))
+        {
+            return true;
+        }
 
         if (Time.time < member.DetourUntil)
         {
-            combinedDir = Quaternion.Euler(0f, 65f * member.DetourSign, 0f) * combinedDir;
+            combinedDir = Quaternion.Euler(0f, 60f * member.DetourSign, 0f) * combinedDir;
             combinedDir.y = 0f;
             if (combinedDir.sqrMagnitude > 0.001f) combinedDir.Normalize();
         }
@@ -88,10 +113,26 @@ public static class NavigationModule
                 anim.SetBool("PointAtEnemies", false);
             }
             anim.SetBool("PushDoor", Time.time < member.PushDoorUntil);
-            anim.SetFloat("Speed", run ? 1.0f : 0.55f);
+            anim.SetFloat("Speed", run ? RunAnimSpeed : WalkAnimSpeed);
         }
 
         return false;
+    }
+
+    private static void EnterHoldState(CompanionMember member, Vector3 destination, Animator anim)
+    {
+        member.IsHoldingAtGoal = true;
+        member.LastHoldGoal = destination;
+        member.ClearNavPath();
+        StopInPlace(anim);
+    }
+
+    private static void StopInPlace(Animator anim)
+    {
+        if (anim == null) return;
+        anim.SetFloat("Speed", 0f);
+        anim.SetBool("PushDoor", false);
+        anim.SetBool("Attack", false);
     }
 
     private static void PollPendingPath(CompanionMember member, Vector3 pos)
@@ -182,18 +223,21 @@ public static class NavigationModule
         }
     }
 
-    private static Vector3 ApplyLocalAvoidance(VailActor actor, Vector3 pos, Vector3 desiredDir)
+    private static Vector3 ApplyLocalAvoidance(VailActor actor, Vector3 pos, Vector3 desiredDir, bool allowJump)
     {
         Vector3 origin = pos + Vector3.up * 0.9f;
         bool centerBlocked = HasObstacleRay(actor, origin, desiredDir, ObstacleRayLength);
         if (!centerBlocked) return desiredDir;
 
-        try
+        if (allowJump)
         {
-            actor.CheckAutoJump();
-        }
-        catch
-        {
+            try
+            {
+                actor.CheckAutoJump();
+            }
+            catch
+            {
+            }
         }
 
         Vector3 leftDir = Quaternion.Euler(0f, -38f, 0f) * desiredDir;
@@ -224,7 +268,7 @@ public static class NavigationModule
 
             var hitActor = col.GetComponentInParent<VailActor>();
             if (hitActor != null && hitActor.Pointer == selfPtr) continue;
-            if (hitActor != null) continue; // Let separation handle actors; only avoid static walls/props here
+            if (hitActor != null) continue;
 
             return true;
         }
@@ -255,21 +299,24 @@ public static class NavigationModule
         return push;
     }
 
-    private static Vector3 HandleStuckRecovery(
+    private static bool HandleStuckRecovery(
         CompanionMember member,
         VailActor actor,
         Vector3 pos,
+        float goalDist,
+        float stopDist,
         Vector3 desiredDir,
-        Vector3 currentDir)
+        bool allowOuterGates,
+        Animator anim)
     {
         if (member.StuckCheckTime <= 0f)
         {
             member.StuckCheckPos = pos;
             member.StuckCheckTime = Time.time + StuckCheckInterval;
-            return currentDir;
+            return true;
         }
 
-        if (Time.time < member.StuckCheckTime) return currentDir;
+        if (Time.time < member.StuckCheckTime) return true;
 
         float moved = Vector3.Distance(pos, member.StuckCheckPos);
         member.StuckCheckPos = pos;
@@ -278,12 +325,18 @@ public static class NavigationModule
         if (moved >= StuckMoveThreshold)
         {
             member.StuckStrikes = 0;
-            return currentDir;
+            return true;
         }
 
         member.StuckStrikes++;
         member.NextRepathTime = 0f;
-        DoorController.TryOpenNearbyDoors(member, desiredDir, widerSearch: true);
+        DoorController.TryOpenNearbyDoors(member, desiredDir, widerSearch: true, allowOuterGates: allowOuterGates);
+
+        if (member.StuckStrikes >= 3 && goalDist <= stopDist + 4.0f)
+        {
+            EnterHoldState(member, member.PathGoal, anim);
+            return false;
+        }
 
         try
         {
@@ -294,28 +347,7 @@ public static class NavigationModule
         }
 
         member.DetourSign = -member.DetourSign;
-        member.DetourUntil = Time.time + 1.15f;
-
-        if (member.StuckStrikes >= 3 && AstarPath.active != null)
-        {
-            member.StuckStrikes = 0;
-            try
-            {
-                var nn = AstarPath.active.GetNearest(pos + currentDir * 2.2f, NNConstraint.Walkable);
-                Vector3 safePos = nn.position;
-                if (safePos != Vector3.zero &&
-                    Vector3.SqrMagnitude(safePos - pos) <= 12.25f &&
-                    WaterUtilities.WorldPositionDepthInWater(safePos, false) <= 0.25f)
-                {
-                    actor.SetPositionAndRotation(safePos + Vector3.up * 0.08f, Quaternion.LookRotation(currentDir), true);
-                    member.ClearNavPath();
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        return currentDir;
+        member.DetourUntil = Time.time + 1.10f;
+        return true;
     }
 }

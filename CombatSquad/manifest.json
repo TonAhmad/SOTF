@@ -2,7 +2,7 @@
   "id": "CombatSquad",
   "name": "Combat Squad",
   "author": "TonAhmad",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Recruit up to 9 tactical combat soldiers with A* NavMesh pathfinding, automatic door/gate opening, ranged firearms/bows, dynamic role tools, Tactipad commands, and multiplayer support.",
   "loaderVersion": "0.8.6",
   "type": "Mod",

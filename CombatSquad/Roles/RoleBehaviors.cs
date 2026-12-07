@@ -27,6 +27,9 @@ public static class RoleBehaviorFactory
 
 internal static class RoleHelpers
 {
+    private static readonly float[] RadiusFactors = { 1.0f, 0.6f, 0.38f };
+    private static readonly float[] AngleOffsetsDeg = { 0f, 35f, -35f, 75f, -75f };
+
     public static Vector3 GetLeaderPosition(Vector3 fallback)
     {
         if (LocalPlayer.Transform != null) return LocalPlayer.Transform.position;
@@ -44,8 +47,62 @@ internal static class RoleHelpers
     public static Vector3 GetFormationSpot(CompanionMember member, Vector3 center, float radius)
     {
         int slot = System.Math.Abs(member.Record.UniqueId) % 9;
-        float angle = slot * (Mathf.PI * 2f / 9f);
-        return center + new Vector3(Mathf.Cos(angle) * radius, 0f, Mathf.Sin(angle) * radius);
+        float baseAngle = slot * (Mathf.PI * 2f / 9f);
+        var selfActor = member.LiveActor;
+
+        for (int r = 0; r < RadiusFactors.Length; r++)
+        {
+            float rad = radius * RadiusFactors[r];
+            for (int a = 0; a < AngleOffsetsDeg.Length; a++)
+            {
+                float ang = baseAngle + AngleOffsetsDeg[a] * Mathf.Deg2Rad;
+                Vector3 candidate = center + new Vector3(Mathf.Cos(ang) * rad, 0f, Mathf.Sin(ang) * rad);
+                if (HasClearSpotRay(selfActor, center, candidate))
+                {
+                    return candidate;
+                }
+            }
+        }
+
+        return center;
+    }
+
+    public static Vector3 PickSafeSubGoal(CompanionMember member, Vector3 origin, float minDist, float maxDist)
+    {
+        var selfActor = member.LiveActor;
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            float angle = UnityEngine.Random.Range(0f, Mathf.PI * 2f);
+            float dist = UnityEngine.Random.Range(minDist, maxDist);
+            Vector3 candidate = origin + new Vector3(Mathf.Cos(angle) * dist, 0f, Mathf.Sin(angle) * dist);
+            if (HasClearSpotRay(selfActor, origin, candidate))
+            {
+                return candidate;
+            }
+        }
+
+        return GetFormationSpot(member, origin, minDist * 0.8f);
+    }
+
+    private static bool HasClearSpotRay(VailActor selfActor, Vector3 from, Vector3 to)
+    {
+        Vector3 start = from + Vector3.up * 1.1f;
+        Vector3 end = to + Vector3.up * 1.1f;
+        Vector3 delta = end - start;
+        float dist = delta.magnitude;
+        if (dist <= 0.35f) return true;
+
+        var hits = Physics.RaycastAll(start, delta / dist, dist, ~0, QueryTriggerInteraction.Ignore);
+        if (hits == null || hits.Length == 0) return true;
+
+        for (int i = 0; i < hits.Length; i++)
+        {
+            var col = hits[i].collider;
+            if (col == null || col.isTrigger) continue;
+            if (col.GetComponentInParent<VailActor>() != null) continue;
+            return false;
+        }
+        return true;
     }
 
     public static void EnsureCombatWeapon(CompanionMember member, bool urgent = false)
@@ -62,17 +119,29 @@ internal static class RoleHelpers
 
         if (member.Record.HasAnchor)
         {
-            Vector3 post = GetFormationSpot(member, member.AnchorOrCurrentPos(pos), 3.2f);
+            Vector3 post = GetFormationSpot(member, member.AnchorOrCurrentPos(pos), 2.4f);
             member.SetModControlled(true);
-            NavigationModule.NavigateToward(member, post, 1.9f, run: (pos - post).sqrMagnitude > 81f, dt);
+            NavigationModule.NavigateToward(
+                member,
+                post,
+                stopDist: 2.0f,
+                run: (pos - post).sqrMagnitude > 196f,
+                dt: dt,
+                hysteresisPadding: 2.6f);
             return true;
         }
 
         Vector3 leaderPos = GetLeaderPosition(pos);
-        Vector3 spot = GetFormationSpot(member, leaderPos, 5.2f);
+        Vector3 spot = GetFormationSpot(member, leaderPos, 3.6f);
         member.SetModControlled(true);
         CombatModule.CheckCatchUpTeleport(member, leaderPos, 48f);
-        NavigationModule.NavigateToward(member, spot, 2.2f, run: (pos - leaderPos).sqrMagnitude > 144f, dt);
+        NavigationModule.NavigateToward(
+            member,
+            spot,
+            stopDist: 2.4f,
+            run: (pos - leaderPos).sqrMagnitude > 196f,
+            dt: dt,
+            hysteresisPadding: 3.2f);
         return true;
     }
 
@@ -103,7 +172,7 @@ internal static class RoleHelpers
 
         if (order == SquadOrder.Attack)
         {
-            var enemy = CombatModule.AcquireTarget(member, pos, 36f, includeAnimals: false);
+            var enemy = CombatModule.AcquireTarget(member, pos, 30f, includeAnimals: false);
             if (enemy != null)
             {
                 member.SetModControlled(true);
@@ -111,15 +180,21 @@ internal static class RoleHelpers
                 return true;
             }
             EnsureCombatWeapon(member);
-            Vector3 spot = GetFormationSpot(member, leaderPos, 5.2f);
+            Vector3 spot = GetFormationSpot(member, leaderPos, 3.6f);
             member.SetModControlled(true);
-            NavigationModule.NavigateToward(member, spot, 2.2f, run: true, dt);
+            NavigationModule.NavigateToward(
+                member,
+                spot,
+                stopDist: 2.6f,
+                run: (pos - leaderPos).sqrMagnitude > 196f,
+                dt: dt,
+                hysteresisPadding: 3.0f);
             return true;
         }
 
         if (order == SquadOrder.Follow)
         {
-            float range = SquadRoleInfo.Get(member.Record.Role).AggroRange;
+            float range = System.Math.Min(20f, SquadRoleInfo.Get(member.Record.Role).AggroRange);
             var enemy = CombatModule.AcquireTarget(member, pos, range, includeAnimals: false);
             if (enemy != null)
             {
@@ -128,17 +203,23 @@ internal static class RoleHelpers
                 return true;
             }
             EnsureCombatWeapon(member);
-            Vector3 spot = GetFormationSpot(member, leaderPos, 5.2f);
+            Vector3 spot = GetFormationSpot(member, leaderPos, 3.6f);
             member.SetModControlled(true);
             CombatModule.CheckCatchUpTeleport(member, leaderPos, 48f);
-            NavigationModule.NavigateToward(member, spot, 2.2f, run: (pos - leaderPos).sqrMagnitude > 144f, dt);
+            NavigationModule.NavigateToward(
+                member,
+                spot,
+                stopDist: 2.6f,
+                run: (pos - leaderPos).sqrMagnitude > 196f,
+                dt: dt,
+                hysteresisPadding: 3.2f);
             return true;
         }
 
         if (order == SquadOrder.GuardHere)
         {
             Vector3 anchor = member.AnchorOrCurrentPos(pos);
-            var enemy = CombatModule.AcquireTarget(member, anchor, 30f, includeAnimals: false);
+            var enemy = CombatModule.AcquireTarget(member, anchor, 22f, includeAnimals: false);
             if (enemy != null)
             {
                 member.SetModControlled(true);
@@ -146,9 +227,15 @@ internal static class RoleHelpers
                 return true;
             }
             EnsureCombatWeapon(member);
-            Vector3 post = GetFormationSpot(member, anchor, 3.2f);
+            Vector3 post = GetFormationSpot(member, anchor, 2.4f);
             member.SetModControlled(true);
-            NavigationModule.NavigateToward(member, post, 1.9f, run: (pos - post).sqrMagnitude > 64f, dt);
+            NavigationModule.NavigateToward(
+                member,
+                post,
+                stopDist: 2.0f,
+                run: (pos - post).sqrMagnitude > 196f,
+                dt: dt,
+                hysteresisPadding: 2.6f);
             return true;
         }
 
@@ -165,7 +252,7 @@ public sealed class SoldierRoleBehavior : IRoleBehavior
         if (RoleHelpers.HandleOrderOverride(member, dt)) return true;
 
         var actor = member.LiveActor;
-        var enemy = CombatModule.AcquireTarget(member, actor.Position(), 26f, includeAnimals: false);
+        var enemy = CombatModule.AcquireTarget(member, actor.Position(), 22f, includeAnimals: false);
         if (enemy != null)
         {
             member.SetModControlled(true);
@@ -187,12 +274,11 @@ public sealed class GuardRoleBehavior : IRoleBehavior
 
         var actor = member.LiveActor;
         Vector3 pos = actor.Position();
-        Vector3 leaderPos = RoleHelpers.GetLeaderPosition(pos);
-        Vector3 scanCenter = member.Record.HasAnchor ? member.AnchorOrCurrentPos(pos) : leaderPos;
+        Vector3 scanCenter = member.Record.HasAnchor
+            ? member.AnchorOrCurrentPos(pos)
+            : RoleHelpers.GetLeaderPosition(pos);
 
-        var enemy = CombatModule.AcquireTarget(member, scanCenter, 30f, includeAnimals: false)
-                 ?? CombatModule.AcquireTarget(member, pos, 28f, includeAnimals: false);
-
+        var enemy = CombatModule.AcquireTarget(member, scanCenter, 22f, includeAnimals: false);
         if (enemy != null)
         {
             member.SetModControlled(true);
@@ -215,7 +301,7 @@ public sealed class HunterRoleBehavior : IRoleBehavior
         var actor = member.LiveActor;
         Vector3 pos = actor.Position();
 
-        var hostile = CombatModule.AcquireTarget(member, pos, 24f, includeAnimals: false);
+        var hostile = CombatModule.AcquireTarget(member, pos, 20f, includeAnimals: false);
         if (hostile != null && hostile.ClassId != VailActorClassId.Animal)
         {
             member.SetModControlled(true);
@@ -227,7 +313,7 @@ public sealed class HunterRoleBehavior : IRoleBehavior
         {
             member.SetModControlled(true);
             member.EnsureHandItem(SquadRoleInfo.GetWorkToolItemId(SquadRole.Hunter, altTool: true));
-            var rack = WorldCache.FindNearestDryingRack(pos, 45f, requireOpenHook: true);
+            var rack = WorldCache.FindNearestDryingRack(pos, 40f, requireOpenHook: true);
             Vector3 dropDest = rack != null ? rack.transform.position : member.AnchorOrCurrentPos(RoleHelpers.GetLeaderPosition(pos));
 
             if (NavigationModule.NavigateToward(member, dropDest, 2.4f, run: false, dt))
@@ -242,7 +328,8 @@ public sealed class HunterRoleBehavior : IRoleBehavior
                 }
                 CombatModule.PlayFmodOneShot("event:/SotF Events/player sounds/Inv/Pickups/pickup_Fish", pos);
                 member.CarriedItemId = 0;
-                member.RoleCooldownUntil = Time.time + 12f;
+                member.RoleCooldownUntil = Time.time + 16f;
+                member.IsHoldingAtGoal = false;
                 RoleHelpers.EnsureCombatWeapon(member);
             }
             return true;
@@ -250,7 +337,7 @@ public sealed class HunterRoleBehavior : IRoleBehavior
 
         if (Time.time >= member.RoleCooldownUntil)
         {
-            var prey = CombatModule.AcquireTarget(member, pos, 36f, includeAnimals: true);
+            var prey = CombatModule.AcquireTarget(member, pos, 24f, includeAnimals: true);
             if (prey != null && prey.ClassId == VailActorClassId.Animal)
             {
                 member.SetModControlled(true);
@@ -264,16 +351,16 @@ public sealed class HunterRoleBehavior : IRoleBehavior
                 return true;
             }
 
-            var rack = WorldCache.FindNearestDryingRack(pos, 45f, requireOpenHook: true);
+            var rack = WorldCache.FindNearestDryingRack(pos, 36f, requireOpenHook: true);
             if (rack != null)
             {
                 RoleHelpers.EnsureCombatWeapon(member);
                 if (!member.HasWorkSubGoal)
                 {
-                    float angle = UnityEngine.Random.Range(0f, Mathf.PI * 2f);
-                    member.WorkSubGoal = rack.transform.position + new Vector3(Mathf.Cos(angle) * 14f, 0f, Mathf.Sin(angle) * 14f);
+                    member.WorkSubGoal = RoleHelpers.PickSafeSubGoal(member, rack.transform.position, 6.5f, 10f);
                     member.HasWorkSubGoal = true;
                     member.RoleWorkTimer = 0f;
+                    member.IsHoldingAtGoal = false;
                 }
 
                 member.SetModControlled(true);
@@ -283,6 +370,7 @@ public sealed class HunterRoleBehavior : IRoleBehavior
                     if (member.RoleWorkTimer >= 3.5f)
                     {
                         member.HasWorkSubGoal = false;
+                        member.IsHoldingAtGoal = false;
                         member.CarriedItemId = UnityEngine.Random.value > 0.45f
                             ? ItemTools.Identifiers.Meat
                             : ItemTools.Identifiers.Fish;
@@ -308,7 +396,7 @@ public sealed class BuilderRoleBehavior : IRoleBehavior
         Vector3 pos = actor.Position();
         var anim = actor._animator;
 
-        var enemy = CombatModule.AcquireTarget(member, pos, 18f, includeAnimals: false);
+        var enemy = CombatModule.AcquireTarget(member, pos, 16f, includeAnimals: false);
         if (enemy != null)
         {
             if (anim != null) anim.SetBool("Repair", false);
@@ -318,16 +406,16 @@ public sealed class BuilderRoleBehavior : IRoleBehavior
         }
 
         Vector3 searchOrigin = member.AnchorOrCurrentPos(RoleHelpers.GetLeaderPosition(pos));
-        var blueprint = WorldCache.FindNearestBlueprint(searchOrigin, 42f);
+        var blueprint = WorldCache.FindNearestBlueprint(searchOrigin, 24f);
         if (blueprint != null)
         {
             member.SetModControlled(true);
             member.EnsureHandItem(SquadRoleInfo.GetWorkToolItemId(SquadRole.Builder));
-            if (NavigationModule.NavigateToward(member, blueprint.transform.position, 2.6f, run: false, dt))
+            if (NavigationModule.NavigateToward(member, blueprint.transform.position, 2.6f, run: false, dt, hysteresisPadding: 1.8f))
             {
                 if (anim != null) anim.SetBool("Repair", true);
                 member.RoleWorkTimer += dt;
-                if (member.RoleWorkTimer >= 2.2f)
+                if (member.RoleWorkTimer >= 2.5f)
                 {
                     member.RoleWorkTimer = 0f;
                     var _ = blueprint.StructureCraftingSystem;
@@ -343,12 +431,12 @@ public sealed class BuilderRoleBehavior : IRoleBehavior
             return true;
         }
 
-        var damaged = WorldCache.FindNearestDamagedStructure(searchOrigin, 36f);
+        var damaged = WorldCache.FindNearestDamagedStructure(searchOrigin, 24f);
         if (damaged != null)
         {
             member.SetModControlled(true);
             member.EnsureHandItem(SquadRoleInfo.GetWorkToolItemId(SquadRole.Builder));
-            if (NavigationModule.NavigateToward(member, damaged.transform.position, 2.6f, run: false, dt))
+            if (NavigationModule.NavigateToward(member, damaged.transform.position, 2.6f, run: false, dt, hysteresisPadding: 1.8f))
             {
                 if (anim != null) anim.SetBool("Repair", true);
                 member.RoleWorkTimer += dt;
@@ -380,7 +468,7 @@ public sealed class CookRoleBehavior : IRoleBehavior
         Vector3 pos = actor.Position();
         var anim = actor._animator;
 
-        var enemy = CombatModule.AcquireTarget(member, pos, 16f, includeAnimals: false);
+        var enemy = CombatModule.AcquireTarget(member, pos, 14f, includeAnimals: false);
         if (enemy != null)
         {
             if (anim != null) anim.SetBool("BuildFire", false);
@@ -389,8 +477,9 @@ public sealed class CookRoleBehavior : IRoleBehavior
             return true;
         }
 
-        var cooker = WorldCache.FindNearestCookingSurface(pos, 40f);
-        var rack = WorldCache.FindNearestDryingRack(pos, 40f, requireOpenHook: false);
+        Vector3 searchOrigin = member.AnchorOrCurrentPos(pos);
+        var cooker = WorldCache.FindNearestCookingSurface(searchOrigin, 22f);
+        var rack = WorldCache.FindNearestDryingRack(searchOrigin, 22f, requireOpenHook: false);
         Vector3 campSpot = cooker != null
             ? cooker.transform.position
             : (rack != null ? rack.transform.position : Vector3.zero);
@@ -400,7 +489,7 @@ public sealed class CookRoleBehavior : IRoleBehavior
         member.SetModControlled(true);
         member.EnsureHandItem(SquadRoleInfo.GetWorkToolItemId(SquadRole.Cook, altTool: cooker == null));
 
-        if (NavigationModule.NavigateToward(member, campSpot, 2.4f, run: false, dt))
+        if (NavigationModule.NavigateToward(member, campSpot, 2.2f, run: false, dt, hysteresisPadding: 2.2f))
         {
             if (anim != null) anim.SetBool("BuildFire", true);
             member.RoleWorkTimer += dt;
@@ -474,7 +563,7 @@ public sealed class GathererRoleBehavior : IRoleBehavior
         Vector3 pos = actor.Position();
         var anim = actor._animator;
 
-        var enemy = CombatModule.AcquireTarget(member, pos, 18f, includeAnimals: false);
+        var enemy = CombatModule.AcquireTarget(member, pos, 16f, includeAnimals: false);
         if (enemy != null)
         {
             if (anim != null) anim.SetBool("ClearBrush", false);
@@ -483,14 +572,15 @@ public sealed class GathererRoleBehavior : IRoleBehavior
             return true;
         }
 
-        var storage = WorldCache.FindNearestStorage(pos, 45f);
+        Vector3 searchOrigin = member.AnchorOrCurrentPos(pos);
+        var storage = WorldCache.FindNearestStorage(searchOrigin, 24f);
         if (storage == null) return RoleHelpers.EscortOrHold(member, dt);
 
         if (member.CarriedItemId != 0)
         {
             member.SetModControlled(true);
             member.EnsureHandItem(SquadRoleInfo.GetWorkToolItemId(SquadRole.Gatherer));
-            if (NavigationModule.NavigateToward(member, storage.transform.position, 2.3f, run: false, dt))
+            if (NavigationModule.NavigateToward(member, storage.transform.position, 2.3f, run: false, dt, hysteresisPadding: 1.5f))
             {
                 bool deposited = false;
                 for (int i = 0; i < ResourceCycle.Length; i++)
@@ -502,11 +592,9 @@ public sealed class GathererRoleBehavior : IRoleBehavior
                         break;
                     }
                 }
-                if (!deposited)
-                {
-                    member.RoleCooldownUntil = Time.time + 20f;
-                }
+                member.RoleCooldownUntil = Time.time + (deposited ? 10f : 22f);
                 member.CarriedItemId = 0;
+                member.IsHoldingAtGoal = false;
             }
             return true;
         }
@@ -515,17 +603,17 @@ public sealed class GathererRoleBehavior : IRoleBehavior
 
         if (!member.HasWorkSubGoal)
         {
-            float angle = UnityEngine.Random.Range(0f, Mathf.PI * 2f);
-            member.WorkSubGoal = storage.transform.position + new Vector3(Mathf.Cos(angle) * 12f, 0f, Mathf.Sin(angle) * 12f);
+            member.WorkSubGoal = RoleHelpers.PickSafeSubGoal(member, storage.transform.position, 4.5f, 7.5f);
             member.HasWorkSubGoal = true;
             member.RoleWorkTimer = 0f;
+            member.IsHoldingAtGoal = false;
         }
 
         member.SetModControlled(true);
         bool usePickaxe = member.Record.OutfitIndex % 2 == 1;
         member.EnsureHandItem(SquadRoleInfo.GetWorkToolItemId(SquadRole.Gatherer, altTool: usePickaxe));
 
-        if (NavigationModule.NavigateToward(member, member.WorkSubGoal, 2.2f, run: false, dt))
+        if (NavigationModule.NavigateToward(member, member.WorkSubGoal, 2.0f, run: false, dt, hysteresisPadding: 1.2f))
         {
             if (anim != null) anim.SetBool("ClearBrush", true);
             member.RoleWorkTimer += dt;
@@ -533,6 +621,7 @@ public sealed class GathererRoleBehavior : IRoleBehavior
             {
                 if (anim != null) anim.SetBool("ClearBrush", false);
                 member.HasWorkSubGoal = false;
+                member.IsHoldingAtGoal = false;
                 member.CarriedItemId = ItemTools.Identifiers.Stick;
             }
         }
@@ -582,7 +671,7 @@ public sealed class MedicRoleBehavior : IRoleBehavior
         {
             member.SetModControlled(true);
             member.EnsureHandItem(SquadRoleInfo.GetWorkToolItemId(SquadRole.Medic), urgent: true);
-            if (NavigationModule.NavigateToward(member, patient.LiveActor.Position(), 2.2f, run: true, dt))
+            if (NavigationModule.NavigateToward(member, patient.LiveActor.Position(), 2.2f, run: true, dt, hysteresisPadding: 1.0f))
             {
                 if (anim != null)
                 {
@@ -615,7 +704,7 @@ public sealed class MedicRoleBehavior : IRoleBehavior
             }
         }
 
-        var enemy = CombatModule.AcquireTarget(member, pos, 20f, includeAnimals: false);
+        var enemy = CombatModule.AcquireTarget(member, pos, 18f, includeAnimals: false);
         if (enemy != null)
         {
             member.SetModControlled(true);

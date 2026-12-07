@@ -12,23 +12,34 @@ namespace CombatSquad.Roles;
 
 public static class CombatModule
 {
-    private const float ScanInterval = 0.4f;
+    private const float ScanInterval = 0.45f;
     private const float MaxFireAngleDegrees = 24f;
+    private const float AnchoredBaseLeashRadius = 16f;
+    private const float AnchoredTargetDropRadius = 18f;
+    private const float BlindAggroMaxDist = 11f;
+    private const float AnchoredBlindAggroMaxDist = 9f;
 
     public static VailActor AcquireTarget(CompanionMember member, Vector3 scanOrigin, float maxRange, bool includeAnimals)
     {
         var self = member.LiveActor;
         if (self == null || self.IsDead()) return null;
 
+        Vector3 selfPos = self.Position();
+        bool anchored = member.IsBaseAnchored;
+        Vector3 anchorPos = anchored ? member.AnchorOrCurrentPos(selfPos) : scanOrigin;
+
         if (member.CombatTarget != null &&
             !member.CombatTarget.IsDead() &&
             !member.CombatTarget.IsDying())
         {
-            float curDist = (member.CombatTarget.Position() - self.Position()).magnitude;
-            if (curDist <= maxRange * 1.35f)
+            Vector3 curPos = member.CombatTarget.Position();
+            float curDist = (curPos - selfPos).magnitude;
+            bool withinLeash = !anchored || (curPos - anchorPos).sqrMagnitude <= AnchoredTargetDropRadius * AnchoredTargetDropRadius;
+            if (curDist <= maxRange * 1.25f && withinLeash)
             {
                 return member.CombatTarget;
             }
+            member.CombatTarget = null;
         }
 
         if (Time.time < member.NextEnemyScanTime) return member.CombatTarget;
@@ -38,7 +49,10 @@ public static class CombatModule
         if (active == null) return null;
 
         VailActor best = null;
-        float bestSqr = maxRange * maxRange;
+        float effectiveMaxRange = anchored ? System.Math.Min(maxRange, AnchoredBaseLeashRadius) : maxRange;
+        float bestSqr = effectiveMaxRange * effectiveMaxRange;
+        Vector3 effectiveOrigin = anchored ? anchorPos : scanOrigin;
+        Vector3 eyePos = selfPos + Vector3.up * 1.45f;
         var selfPtr = self.Pointer;
 
         for (int i = 0; i < active.Length; i++)
@@ -53,12 +67,19 @@ public static class CombatModule
             bool validPrey = includeAnimals && cls == VailActorClassId.Animal;
             if (!validEnemy && !validPrey) continue;
 
-            float dSqr = (candidate.Position() - scanOrigin).sqrMagnitude;
-            if (dSqr < bestSqr)
+            Vector3 candPos = candidate.Position();
+            float dSqr = (candPos - effectiveOrigin).sqrMagnitude;
+            if (dSqr >= bestSqr) continue;
+
+            float blindLimit = anchored ? AnchoredBlindAggroMaxDist : BlindAggroMaxDist;
+            float distToSelf = (candPos - selfPos).magnitude;
+            if (distToSelf > blindLimit && !HasClearLineOfSight(self, candidate, eyePos, candPos + Vector3.up * 1.15f))
             {
-                bestSqr = dSqr;
-                best = candidate;
+                continue;
             }
+
+            bestSqr = dSqr;
+            best = candidate;
         }
 
         member.CombatTarget = best;
@@ -81,31 +102,76 @@ public static class CombatModule
         }
 
         Vector3 selfPos = actor.Position();
-        Vector3 toTarget = target.Position() - selfPos;
+        Vector3 targetPos = target.Position();
+        Vector3 toTarget = targetPos - selfPos;
         Vector3 flatDir = new(toTarget.x, 0f, toTarget.z);
         float dist = flatDir.magnitude;
         Vector3 flatNorm = flatDir.sqrMagnitude > 0.001f ? flatDir / dist : actor.transform.forward;
 
         Vector3 muzzlePos = SoldierAppearance.GetWeaponMuzzlePosition(actor, member.RobbyComponent, flatNorm);
-        Vector3 aimPoint = target.Position() + Vector3.up * 1.15f;
+        Vector3 aimPoint = targetPos + Vector3.up * 1.15f;
         bool hasLos = HasClearLineOfSight(actor, target, muzzlePos, aimPoint);
 
-        // Reposition via A* NavMesh if out of range or blocked by cover/palisade/door
+        // If base-anchored and the target is outside base without clear LOS, drop pursuit and hold inside base
+        if (member.IsBaseAnchored)
+        {
+            Vector3 anchor = member.AnchorOrCurrentPos(selfPos);
+            if (!hasLos && (targetPos - anchor).sqrMagnitude > AnchoredBaseLeashRadius * AnchoredBaseLeashRadius)
+            {
+                member.CombatTarget = null;
+                return;
+            }
+        }
+
+        // Reposition via A* NavMesh only if out of range or LOS is blocked (and within base leash if anchored)
         if (!hasLos || dist > spec.MaxRange)
         {
             member.AimPoseUntil = 0f;
             if (anim != null) anim.SetBool("PointAtEnemies", false);
-            NavigationModule.NavigateToward(member, target.Position(), spec.PreferredRange, run: true, dt);
+
+            Vector3 approachGoal = targetPos;
+            if (member.IsBaseAnchored)
+            {
+                Vector3 anchor = member.AnchorOrCurrentPos(selfPos);
+                Vector3 fromAnchor = targetPos - anchor;
+                if (fromAnchor.magnitude > AnchoredBaseLeashRadius - 2f)
+                {
+                    approachGoal = anchor + fromAnchor.normalized * (AnchoredBaseLeashRadius - 2f);
+                }
+            }
+
+            member.IsHoldingAtGoal = false;
+            NavigationModule.NavigateToward(member, approachGoal, spec.PreferredRange, run: dist > spec.MaxRange + 4f, dt, hysteresisPadding: 1.5f);
             return;
         }
 
-        // Kite back if an enemy rushes straight into melee range while taking a snap shot when ready
+        // Calm, cooldown-gated kiting if an enemy rushes straight into melee range
         if (dist < spec.MinRange)
         {
-            Vector3 kiteSpot = selfPos - flatNorm * 5.5f;
-            NavigationModule.NavigateToward(member, kiteSpot, 1.0f, run: true, dt);
-            TryFireShot(member, actor, target, spec, muzzlePos, aimPoint, dist, flatNorm);
-            return;
+            if (Time.time >= member.NextKiteTime)
+            {
+                Vector3 kiteSpot = selfPos - flatNorm * 3.5f;
+                if (member.IsBaseAnchored)
+                {
+                    Vector3 anchor = member.AnchorOrCurrentPos(selfPos);
+                    Vector3 fromAnchor = kiteSpot - anchor;
+                    if (fromAnchor.magnitude > AnchoredBaseLeashRadius - 1.5f)
+                    {
+                        kiteSpot = anchor + fromAnchor.normalized * (AnchoredBaseLeashRadius - 1.5f);
+                    }
+                }
+                member.KiteDestination = kiteSpot;
+                member.KiteUntil = Time.time + 1.1f;
+                member.NextKiteTime = Time.time + 2.8f;
+                member.IsHoldingAtGoal = false;
+            }
+
+            if (Time.time < member.KiteUntil)
+            {
+                NavigationModule.NavigateToward(member, member.KiteDestination, 0.9f, run: false, dt, hysteresisPadding: 0.6f);
+                TryFireShot(member, actor, target, spec, muzzlePos, aimPoint, dist, flatNorm);
+                return;
+            }
         }
 
         // Hold firing stance facing the target
@@ -154,7 +220,7 @@ public static class CombatModule
         ProjectileFx.ScheduleHitImpact(target, dmg, (aimPoint - muzzlePos).normalized, travelTime);
     }
 
-    private static bool HasClearLineOfSight(VailActor self, VailActor target, Vector3 muzzlePos, Vector3 aimPoint)
+    public static bool HasClearLineOfSight(VailActor self, VailActor target, Vector3 muzzlePos, Vector3 aimPoint)
     {
         Vector3 delta = aimPoint - muzzlePos;
         float dist = delta.magnitude;
@@ -164,7 +230,7 @@ public static class CombatModule
         if (hits == null || hits.Length == 0) return true;
 
         var selfPtr = self.Pointer;
-        var targetPtr = target.Pointer;
+        var targetPtr = target != null ? target.Pointer : IntPtr.Zero;
 
         for (int i = 0; i < hits.Length; i++)
         {

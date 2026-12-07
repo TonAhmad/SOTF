@@ -24,7 +24,11 @@ public static class DoorController
         LastDoorPushTime.Clear();
     }
 
-    public static bool TryOpenNearbyDoors(CompanionMember member, Vector3 moveDir, bool widerSearch = false)
+    public static bool TryOpenNearbyDoors(
+        CompanionMember member,
+        Vector3 moveDir,
+        bool widerSearch = false,
+        bool allowOuterGates = true)
     {
         if (member?.LiveActor == null) return false;
 
@@ -35,36 +39,39 @@ public static class DoorController
         float wallRangeSqr = widerSearch ? 4.8f * 4.8f : WallGateOpenRangeSqr;
         float structRangeSqr = widerSearch ? 4.2f * 4.2f : DoorStructureOpenRangeSqr;
 
-        // 1. Player-built Defensive Wall Palisade Gates
-        for (int i = WorldCache.WallGates.Count - 1; i >= 0; i--)
+        // 1. Player-built Defensive Wall Palisade Gates (only if soldier is not base-anchored)
+        if (allowOuterGates)
         {
-            var gate = WorldCache.WallGates[i];
-            if (gate == null)
+            for (int i = WorldCache.WallGates.Count - 1; i >= 0; i--)
             {
-                WorldCache.WallGates.RemoveAt(i);
-                continue;
-            }
-            if (!gate.gameObject.activeInHierarchy) continue;
-
-            Vector3 gatePos = gate.transform.position;
-            if (FlatDistSqr(pos, gatePos) > wallRangeSqr) continue;
-
-            if (gate.IsOpen)
-            {
-                if (SquadOpenedGates.ContainsKey(gate.GetInstanceID()))
+                var gate = WorldCache.WallGates[i];
+                if (gate == null)
                 {
-                    SquadOpenedGates[gate.GetInstanceID()] = (gate, Time.time + AutoCloseDelaySeconds);
+                    WorldCache.WallGates.RemoveAt(i);
+                    continue;
                 }
-                continue;
-            }
+                if (!gate.gameObject.activeInHierarchy) continue;
 
-            if (gate.State == DefensiveWallGateControl.States.Idle)
-            {
-                gate.OpenGate();
-                DefensiveWallGateInteraction.MpSync(gate);
-                SquadOpenedGates[gate.GetInstanceID()] = (gate, Time.time + AutoCloseDelaySeconds);
-                member.PushDoorUntil = Time.time + 0.70f;
-                interacted = true;
+                Vector3 gatePos = gate.transform.position;
+                if (FlatDistSqr(pos, gatePos) > wallRangeSqr) continue;
+
+                if (gate.IsOpen)
+                {
+                    if (SquadOpenedGates.ContainsKey(gate.GetInstanceID()))
+                    {
+                        SquadOpenedGates[gate.GetInstanceID()] = (gate, Time.time + AutoCloseDelaySeconds);
+                    }
+                    continue;
+                }
+
+                if (gate.State == DefensiveWallGateControl.States.Idle)
+                {
+                    gate.OpenGate();
+                    DefensiveWallGateInteraction.MpSync(gate);
+                    SquadOpenedGates[gate.GetInstanceID()] = (gate, Time.time + AutoCloseDelaySeconds);
+                    member.PushDoorUntil = Time.time + 0.70f;
+                    interacted = true;
+                }
             }
         }
 
@@ -140,7 +147,7 @@ public static class DoorController
         if (!interacted && Time.time >= member.NextDoorProbeTime)
         {
             member.NextDoorProbeTime = Time.time + 0.35f;
-            if (ProbePhysicsDoorsAhead(member, pos, dir))
+            if (ProbePhysicsDoorsAhead(member, pos, dir, allowOuterGates))
             {
                 interacted = true;
             }
@@ -193,7 +200,7 @@ public static class DoorController
         }
     }
 
-    private static bool ProbePhysicsDoorsAhead(CompanionMember member, Vector3 pos, Vector3 dir)
+    private static bool ProbePhysicsDoorsAhead(CompanionMember member, Vector3 pos, Vector3 dir, bool allowOuterGates)
     {
         Vector3 probePos = pos + dir * 1.4f + Vector3.up * 1.0f;
         var cols = Physics.OverlapSphere(probePos, 1.5f, ~0, QueryTriggerInteraction.Collide);
@@ -210,7 +217,7 @@ public static class DoorController
             if (wallGate != null)
             {
                 WorldCache.RegisterWallGate(wallGate);
-                if (!wallGate.IsOpen && wallGate.State == DefensiveWallGateControl.States.Idle)
+                if (allowOuterGates && !wallGate.IsOpen && wallGate.State == DefensiveWallGateControl.States.Idle)
                 {
                     wallGate.OpenGate();
                     DefensiveWallGateInteraction.MpSync(wallGate);

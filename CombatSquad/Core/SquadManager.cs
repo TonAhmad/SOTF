@@ -522,6 +522,7 @@ public static class SquadManager
         m.Record.Order = SquadOrder.Auto;
         m.CombatTarget = null;
         m.HasWorkSubGoal = false;
+        m.IsHoldingAtGoal = false;
         m.CarriedItemId = 0;
 
         if (role == SquadRole.Builder || role == SquadRole.Cook || role == SquadRole.Gatherer || role == SquadRole.Guard)
@@ -553,6 +554,7 @@ public static class SquadManager
         m.Record.Order = order;
         m.CombatTarget = null;
         m.HasWorkSubGoal = false;
+        m.IsHoldingAtGoal = false;
 
         if (order == SquadOrder.GuardHere)
         {
@@ -601,6 +603,7 @@ public static class SquadManager
             m.Record.Order = order;
             m.CombatTarget = null;
             m.HasWorkSubGoal = false;
+            m.IsHoldingAtGoal = false;
 
             if (order == SquadOrder.GuardHere)
             {

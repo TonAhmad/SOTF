@@ -47,6 +47,18 @@ public sealed class CompanionMember
     public float NextToolSwapTime { get; set; }
     public float AimPoseUntil { get; set; }
 
+    // Calm AI / base-stay hysteresis & kiting
+    public bool IsHoldingAtGoal { get; set; }
+    public Vector3 LastHoldGoal { get; set; }
+    public float NextKiteTime { get; set; }
+    public Vector3 KiteDestination { get; set; }
+    public float KiteUntil { get; set; }
+
+    public bool IsBaseAnchored =>
+        Record.HasAnchor &&
+        Record.Order != SquadOrder.Follow &&
+        Record.Order != SquadOrder.Attack;
+
     // Role specialty state
     public float RoleWorkTimer { get; set; }
     public float RoleCooldownUntil { get; set; }
@@ -84,6 +96,7 @@ public sealed class CompanionMember
         PathWaypointIndex = 0;
         StuckStrikes = 0;
         StuckCheckTime = 0f;
+        KiteUntil = 0f;
     }
 
     public void EnsureHandItem(int itemId, bool urgent = false)
@@ -204,6 +217,7 @@ public sealed class CompanionMember
         {
             ReleaseControlPointer();
             ClearNavPath();
+            IsHoldingAtGoal = false;
 
             var anim = LiveActor._animator;
             if (anim != null)
