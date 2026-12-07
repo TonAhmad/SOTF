@@ -4,6 +4,7 @@ using CombatSquad.Config;
 using CombatSquad.Data;
 using CombatSquad.Network;
 using CombatSquad.Roles;
+using CombatSquad.UI;
 using RedLoader;
 using Sons.Ai.Vail;
 using Sons.Areas;
@@ -11,6 +12,7 @@ using Sons.Gameplay;
 using Sons.Physics;
 using Sons.Wearable.Armour;
 using Sons.Wearable.Clothing;
+using TheForest.Utils;
 using UnityEngine;
 
 namespace CombatSquad.Core;
@@ -32,16 +34,14 @@ public static class SquadManager
 
     private static readonly HashSet<IntPtr> ControlledActorPointers = new();
     private static readonly HashSet<IntPtr> FriendlyActorPointers = new();
+    private static readonly HashSet<IntPtr> InvulnerableBuilderPointers = new();
     private static readonly HashSet<int> RecruitedSoldierIds = new();
     private static readonly Dictionary<int, CompanionRecord> ClientRecordById = new();
 
-    private static readonly CompanionMember VanillaKelvinCombatProxy =
-        new(new CompanionRecord { UniqueId = -1, Callsign = "Kelvin", Role = SquadRole.Soldier });
-
-    private static float _nextRecruitTime;
     private static bool _needsRestore;
     private static float _restoreStartTime = -1f;
     private static float _nextFriendlyRefreshTime;
+    private static int _debugRunId;
 
     public static IReadOnlyList<CompanionMember> ActiveMembers => Members;
     public static IReadOnlyList<CompanionRecord> ClientMirrors => ClientMirrorRecords;
@@ -56,7 +56,7 @@ public static class SquadManager
         RecruitedSoldierIds.Clear();
         ControlledActorPointers.Clear();
         FriendlyActorPointers.Clear();
-        _nextRecruitTime = 0f;
+        InvulnerableBuilderPointers.Clear();
         _needsRestore = false;
         _restoreStartTime = -1f;
         _nextFriendlyRefreshTime = 0f;
@@ -71,6 +71,9 @@ public static class SquadManager
 
     public static bool IsActorModControlled(IntPtr ptr) =>
         ptr != IntPtr.Zero && ControlledActorPointers.Contains(ptr);
+
+    public static bool IsInvulnerableBuilder(IntPtr ptr) =>
+        ptr != IntPtr.Zero && InvulnerableBuilderPointers.Contains(ptr);
 
     public static bool IsFriendlyActor(VailActor actor)
     {
@@ -112,6 +115,9 @@ public static class SquadManager
         if (BoltNetwork.isClient) return;
 
         Reset();
+        BaseAnchorTracker.LoadFromSave(data);
+        CampRecruitmentManager.LoadFromSave(data);
+
         if (data?.Members != null)
         {
             for (int i = 0; i < data.Members.Count; i++)
@@ -120,6 +126,17 @@ public static class SquadManager
                 if (r != null && r.UniqueId != 0)
                 {
                     if (r.RaceIndex < 0) r.RaceIndex = i % 8;
+
+                    // Migrate legacy v0.1-v0.3 roles/orders cleanly to v0.4.0 2-role model
+                    if ((int)r.Role > 1)
+                    {
+                        r.Role = SquadRole.Soldier;
+                    }
+                    if ((int)r.Order > 1)
+                    {
+                        r.Order = r.Role == SquadRole.Builder ? SquadOrder.StayAtBase : SquadOrder.Accompany;
+                    }
+
                     PendingLoadRecords.Add(r);
                 }
             }
@@ -127,12 +144,15 @@ public static class SquadManager
 
         _needsRestore = PendingLoadRecords.Count > 0;
         _restoreStartTime = -1f;
-        RLog.Msg($"[CombatSquad] Loaded {PendingLoadRecords.Count} companion record(s) from save.");
+        RLog.Msg($"[CombatSquad] Loaded {PendingLoadRecords.Count} companion record(s) from save (HasSleptBase={BaseAnchorTracker.HasBase}).");
     }
 
     public static SquadSaveData ExportSaveData()
     {
-        var data = new SquadSaveData { Version = 2 };
+        var data = new SquadSaveData { Version = 4 };
+        BaseAnchorTracker.WriteToSave(data);
+        CampRecruitmentManager.WriteToSave(data);
+
         if (_needsRestore)
         {
             for (int i = 0; i < PendingLoadRecords.Count; i++)
@@ -141,7 +161,27 @@ public static class SquadManager
         }
 
         for (int i = 0; i < Members.Count; i++)
-            data.Members.Add(Members[i].Record);
+        {
+            var m = Members[i];
+            var rec = m.Record;
+            if (m.LiveActor != null && !m.LiveActor.IsDead())
+            {
+                Vector3 p = m.LiveActor.Position();
+                rec.HasSavedPos = true;
+                rec.SavedPosX = p.x;
+                rec.SavedPosY = p.y;
+                rec.SavedPosZ = p.z;
+            }
+            else if (m.WorldActor != null && !m.WorldActor._removed)
+            {
+                Vector3 p = m.WorldActor._position;
+                rec.HasSavedPos = true;
+                rec.SavedPosX = p.x;
+                rec.SavedPosY = p.y;
+                rec.SavedPosZ = p.z;
+            }
+            data.Members.Add(rec);
+        }
         return data;
     }
 
@@ -179,6 +219,18 @@ public static class SquadManager
     }
 
     public static int GetSquadCount() => BoltNetwork.isClient ? ClientMirrorRecords.Count : Members.Count;
+
+    public static bool HasPendingCampRescue()
+    {
+        for (int i = 0; i < Members.Count; i++)
+        {
+            if (Members[i].Record.IsPendingRescue && Members[i].Record.OriginCampId != -1)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     public static List<CompanionRecord> GetAllDisplayRecords()
     {
@@ -218,10 +270,24 @@ public static class SquadManager
         }
     }
 
-    public static void FastTick(float dt)
+    public static void LocomotionTick(float dt)
     {
-        if (BoltNetwork.isClient) return;
-        if (Members.Count == 0 && !SquadConfig.IncludeVanillaKelvinInCombat.Value) return;
+        if (BoltNetwork.isClient || Members.Count == 0) return;
+
+        for (int i = 0; i < Members.Count; i++)
+        {
+            var m = Members[i];
+            if (!m.IsModControlled || m.Record.IsPendingRescue || m.LiveActor == null || m.LiveActor.IsDead())
+            {
+                continue;
+            }
+            NavigationModule.TickFrameLocomotion(m, dt);
+        }
+    }
+
+    public static void AiDecisionTick(float dt)
+    {
+        if (BoltNetwork.isClient || Members.Count == 0) return;
         if (!VailWorldSimulation.TryGetInstance(out var sim) || sim == null) return;
 
         if (Time.time >= _nextFriendlyRefreshTime)
@@ -239,6 +305,9 @@ public static class SquadManager
                 continue;
             }
 
+            m.SetModControlled(true);
+            m.EnforceNativeSilence();
+
             if (CombatModule.TickDownedRecovery(m, dt))
             {
                 continue;
@@ -246,15 +315,6 @@ public static class SquadManager
 
             bool takeControl = RoleBehaviorFactory.Get(m.Record.Role).Tick(m, dt);
             m.SetModControlled(takeControl);
-        }
-
-        if (SquadConfig.IncludeVanillaKelvinInCombat.Value)
-        {
-            TickVanillaKelvinDefense(sim, dt);
-        }
-        else if (VanillaKelvinCombatProxy.IsModControlled)
-        {
-            VanillaKelvinCombatProxy.SetModControlled(false);
         }
     }
 
@@ -264,6 +324,7 @@ public static class SquadManager
         if (!VailWorldSimulation.TryGetInstance(out var sim) || sim == null) return;
 
         EnsureRobbyPoolCapacity(sim._actorPools);
+        WorldCache.RefreshBlueprintsIfNeeded();
         WorldCache.RefreshDoorsIfNeeded();
         DoorController.TickAutoCloseGates();
 
@@ -273,6 +334,8 @@ public static class SquadManager
             return;
         }
 
+        CampRecruitmentManager.Tick(sim);
+
         bool changed = false;
         for (int i = Members.Count - 1; i >= 0; i--)
         {
@@ -281,9 +344,10 @@ public static class SquadManager
 
             if (member.IsPermanentlyDead())
             {
-                RLog.Msg($"[CombatSquad] Removing fallen soldier {member.Record.Callsign} (UniqueId={member.Record.UniqueId}).");
+                RLog.Msg($"[CombatSquad] Removing fallen member {member.Record.Callsign} (UniqueId={member.Record.UniqueId}).");
                 member.ReleaseControlPointer();
                 member.ClearGpsLocator(sim);
+                CampRecruitmentManager.ReleasePendingCamp(member.Record.OriginCampId);
                 Members.RemoveAt(i);
                 changed = true;
                 continue;
@@ -291,7 +355,7 @@ public static class SquadManager
 
             if (member.WorldActor == null && member.MissingSince > 0f && Time.time - member.MissingSince > MissingGraceSeconds)
             {
-                RLog.Warning($"[CombatSquad] Soldier {member.Record.Callsign} missing > {MissingGraceSeconds}s; pruning record.");
+                RLog.Warning($"[CombatSquad] Member {member.Record.Callsign} missing > {MissingGraceSeconds}s; pruning record.");
                 member.ReleaseControlPointer();
                 Members.RemoveAt(i);
                 changed = true;
@@ -301,51 +365,34 @@ public static class SquadManager
         if (changed)
         {
             RefreshRecruitedSoldierIds();
+            RefreshFriendlyPointers();
             BroadcastCurrentSquad();
-        }
-    }
-
-    private static void TickVanillaKelvinDefense(VailWorldSimulation sim, float dt)
-    {
-        var kelvinWs = sim.FindRobbyActor();
-        if (kelvinWs == null) return;
-        var kelvinActor = VailActorManager.FindActiveActor(kelvinWs);
-        if (kelvinActor == null || kelvinActor.IsDead() || kelvinActor.IsDying()) return;
-
-        if (VanillaKelvinCombatProxy.LiveActor == null || VanillaKelvinCombatProxy.LiveActor.Pointer != kelvinActor.Pointer)
-        {
-            VanillaKelvinCombatProxy.WorldActor = kelvinWs;
-            VanillaKelvinCombatProxy.TryResolve(sim);
-        }
-
-        var enemy = CombatModule.AcquireTarget(VanillaKelvinCombatProxy, kelvinActor.Position(), 16f, includeAnimals: false);
-        if (enemy != null)
-        {
-            VanillaKelvinCombatProxy.SetModControlled(true);
-            CombatModule.TickRangedCombat(VanillaKelvinCombatProxy, enemy, dt);
-        }
-        else
-        {
-            VanillaKelvinCombatProxy.SetModControlled(false);
         }
     }
 
     private static void RefreshFriendlyPointers()
     {
         FriendlyActorPointers.Clear();
+        InvulnerableBuilderPointers.Clear();
+
         for (int i = 0; i < Members.Count; i++)
         {
-            if (Members[i].LiveActor != null)
+            var m = Members[i];
+            if (m.LiveActor == null) continue;
+            FriendlyActorPointers.Add(m.LiveActor.Pointer);
+            if (m.IsInvulnerableBuilder)
             {
-                FriendlyActorPointers.Add(Members[i].LiveActor.Pointer);
+                InvulnerableBuilderPointers.Add(m.LiveActor.Pointer);
             }
         }
     }
 
     private static void RestorePendingMembers(VailWorldSimulation sim)
     {
+        if (!LocalPlayer.IsInWorld || LocalPlayer.Transform == null) return;
         if (_restoreStartTime < 0f) _restoreStartTime = Time.time;
 
+        bool reattachedAny = false;
         for (int i = PendingLoadRecords.Count - 1; i >= 0; i--)
         {
             var rec = PendingLoadRecords[i];
@@ -353,32 +400,147 @@ public static class SquadManager
             if (ws != null && !ws._removed)
             {
                 ws._alwaysRelevant = true;
+                sim.RemoveActorFromFamily(ws);
                 var member = new CompanionMember(rec, ws);
                 Members.Add(member);
                 member.TryResolve(sim);
                 PendingLoadRecords.RemoveAt(i);
                 FinalizeRestoredState(member).RunCoro();
+                reattachedAny = true;
             }
         }
-        RefreshRecruitedSoldierIds();
 
-        if (PendingLoadRecords.Count == 0 || Time.time - _restoreStartTime > MissingGraceSeconds)
+        const float RestoreRespawnDelay = 3.0f;
+        bool respawnedAny = false;
+        if (PendingLoadRecords.Count > 0 && Time.time - _restoreStartTime >= RestoreRespawnDelay)
         {
-            if (PendingLoadRecords.Count > 0)
+            for (int i = PendingLoadRecords.Count - 1; i >= 0; i--)
             {
-                RLog.Warning($"[CombatSquad] Dropped {PendingLoadRecords.Count} unresolved record(s) after load timeout.");
-                PendingLoadRecords.Clear();
+                var rec = PendingLoadRecords[i];
+                if (RespawnSavedMember(sim, rec))
+                {
+                    PendingLoadRecords.RemoveAt(i);
+                    respawnedAny = true;
+                }
             }
+            PendingLoadRecords.Clear();
             _needsRestore = false;
+        }
+        else if (PendingLoadRecords.Count == 0)
+        {
+            _needsRestore = false;
+        }
+
+        if (reattachedAny || respawnedAny || !_needsRestore)
+        {
+            RefreshRecruitedSoldierIds();
+            RefreshFriendlyPointers();
             BroadcastCurrentSquad();
         }
+    }
+
+    private static bool RespawnSavedMember(VailWorldSimulation sim, CompanionRecord rec)
+    {
+        if (sim == null || rec == null || LocalPlayer.Transform == null) return false;
+
+        EnsureRobbyPoolCapacity(sim._actorPools);
+
+        var spawnType = (rec.IsPlayerModel || SquadConfig.UseSoldierBody.Value) &&
+                        sim.GetPrefabForActorType(VailActorTypeId.PlayerRobby) != null
+            ? VailActorTypeId.PlayerRobby
+            : VailActorTypeId.Robby;
+
+        Vector3 leaderPos = LocalPlayer.Transform.position;
+        Vector3 spawnPos;
+        if (rec.IsPendingRescue)
+        {
+            spawnPos = rec.HasSavedPos
+                ? new Vector3(rec.SavedPosX, rec.SavedPosY, rec.SavedPosZ)
+                : (rec.HasAnchor ? new Vector3(rec.AnchorX, rec.AnchorY, rec.AnchorZ) : leaderPos);
+        }
+        else if (rec.Role == SquadRole.Builder || rec.Order == SquadOrder.StayAtBase)
+        {
+            Vector3 anchor = rec.HasAnchor
+                ? new Vector3(rec.AnchorX, rec.AnchorY, rec.AnchorZ)
+                : BaseAnchorTracker.GetBaseOrFallback(leaderPos);
+            if (!BaseAnchorTracker.TryFindSafeBaseSpawnPoint(anchor, rec.OutfitIndex, out spawnPos))
+            {
+                spawnPos = rec.HasSavedPos
+                    ? new Vector3(rec.SavedPosX, rec.SavedPosY, rec.SavedPosZ)
+                    : leaderPos;
+            }
+        }
+        else
+        {
+            if (!TryFindSpawnPoint(leaderPos, 2.5f, 6.5f, out spawnPos))
+            {
+                spawnPos = rec.HasSavedPos
+                    ? new Vector3(rec.SavedPosX, rec.SavedPosY, rec.SavedPosZ)
+                    : leaderPos;
+            }
+        }
+
+        var existingIds = SnapshotActorIds(sim, spawnType);
+        VailWorldSimulation.InstantSpawnActor(
+            spawnType,
+            spawnPos,
+            Quaternion.identity,
+            Sons.Ai.Vail.State.World,
+            AreaMask.None,
+            0);
+
+        var ws = FindNewlySpawnedActor(sim, spawnType, existingIds);
+        if (ws == null)
+        {
+            RLog.Warning($"[CombatSquad] Failed to respawn saved companion {rec.Callsign} ({spawnType}).");
+            return false;
+        }
+
+        ws._alwaysRelevant = true;
+        sim.RemoveActorFromFamily(ws);
+        rec.UniqueId = ws.UniqueId;
+
+        var member = new CompanionMember(rec, ws);
+        Members.Add(member);
+        member.TryResolve(sim);
+        FinalizeRestoredState(member).RunCoro();
+
+        RLog.Msg($"[CombatSquad] Respawned saved companion {rec.Callsign} ({rec.Role}, UniqueId={rec.UniqueId}) at {spawnPos}.");
+        return true;
+    }
+
+    public static bool TrySpawnCampRecruit(int campId, Vector3 campCenter, string campLabel)
+    {
+        if (BoltNetwork.isClient) return false;
+        if (!VailWorldSimulation.TryGetInstance(out var sim) || sim == null) return false;
+        if (Members.Count >= SquadConfig.GetMaxCompanions()) return false;
+
+        if (!TryFindSpawnPoint(campCenter, 2f, 8f, out var spawnPos))
+        {
+            return false;
+        }
+
+        var member = SpawnMemberInternal(
+            sim,
+            spawnPos,
+            lookAtPos: campCenter + Vector3.forward,
+            instant: false,
+            initialRole: SquadRole.Soldier,
+            initialOrder: SquadOrder.Accompany,
+            originCampId: campId,
+            anchorPos: BaseAnchorTracker.GetBaseOrFallback(spawnPos));
+
+        if (member == null) return false;
+
+        SquadNet.BroadcastGlobalMessage($"Stranded survivor ({member.Record.Callsign}) spotted at {campLabel} — help them up with [E]!");
+        RLog.Msg($"[CombatSquad] Spawned camp recruit {member.Record.Callsign} (CampId={campId}) at {spawnPos}.");
+        return true;
     }
 
     public static void HandleRecruitRequest(
         Vector3 origin,
         ulong requesterPlayerId,
         bool instant,
-        bool bypassCooldown,
         SquadRole initialRole = SquadRole.Soldier)
     {
         if (BoltNetwork.isClient) return;
@@ -389,10 +551,6 @@ public static class SquadManager
             return;
         }
 
-        EnsureRobbyPoolCapacity(sim._actorPools);
-        WorldCache.RefreshDoorsIfNeeded();
-        DoorController.TickAutoCloseGates();
-
         int maxCompanions = SquadConfig.GetMaxCompanions();
         if (Members.Count >= maxCompanions)
         {
@@ -400,25 +558,56 @@ public static class SquadManager
             return;
         }
 
-        if (!bypassCooldown && Time.time < _nextRecruitTime)
+        if (!TryFindSpawnPoint(origin, instant ? 3.5f : 8f, instant ? 6.5f : 14f, out var spawnPos))
         {
-            int remaining = Mathf.CeilToInt(_nextRecruitTime - Time.time);
-            SquadNet.Event.SendFeedback(requesterPlayerId, $"Flare signal cooling down ({remaining}s).");
+            SquadNet.Event.SendFeedback(requesterPlayerId, "No dry ground nearby for a recruit spawn.");
             return;
         }
 
-        if (!TryFindSpawnPoint(origin, instant ? 4f : 10f, instant ? 7f : 18f, out var spawnPos))
+        Vector3 anchorPos = BaseAnchorTracker.GetBaseOrFallback(origin);
+        var order = initialRole == SquadRole.Builder ? SquadOrder.StayAtBase : SquadOrder.Accompany;
+
+        var member = SpawnMemberInternal(
+            sim,
+            spawnPos,
+            lookAtPos: origin,
+            instant: instant,
+            initialRole: initialRole,
+            initialOrder: order,
+            originCampId: -1,
+            anchorPos: anchorPos);
+
+        if (member == null)
         {
-            SquadNet.Event.SendFeedback(requesterPlayerId, "No dry ground nearby for a soldier spawn.");
+            SquadNet.Event.SendFeedback(requesterPlayerId, "Failed to spawn squad member.");
             return;
         }
+
+        string roleName = SquadRoleInfo.DisplayName(initialRole);
+        string msg = instant
+            ? $"{member.Record.Callsign} ({roleName}) joined your squad ({Members.Count}/{maxCompanions})."
+            : $"Injured survivor ({member.Record.Callsign}) spotted nearby — hold [E] to recruit!";
+        SquadNet.Event.SendFeedback(requesterPlayerId, msg);
+    }
+
+    private static CompanionMember SpawnMemberInternal(
+        VailWorldSimulation sim,
+        Vector3 spawnPos,
+        Vector3 lookAtPos,
+        bool instant,
+        SquadRole initialRole,
+        SquadOrder initialOrder,
+        int originCampId,
+        Vector3 anchorPos)
+    {
+        EnsureRobbyPoolCapacity(sim._actorPools);
 
         bool useSoldierPrefab = SquadConfig.UseSoldierBody.Value &&
                                 sim.GetPrefabForActorType(VailActorTypeId.PlayerRobby) != null;
         var spawnType = useSoldierPrefab ? VailActorTypeId.PlayerRobby : VailActorTypeId.Robby;
 
         var existingIds = SnapshotActorIds(sim, spawnType);
-        var toOrigin = origin - spawnPos;
+        var toOrigin = lookAtPos - spawnPos;
         toOrigin.y = 0f;
         var spawnRot = toOrigin.sqrMagnitude > 0.01f
             ? Quaternion.LookRotation(toOrigin.normalized)
@@ -436,11 +625,11 @@ public static class SquadManager
         if (spawnedWs == null)
         {
             RLog.Warning($"[CombatSquad] InstantSpawnActor({spawnType}) did not register a new WorldSimActor.");
-            SquadNet.Event.SendFeedback(requesterPlayerId, "No soldier responded to the signal.");
-            return;
+            return null;
         }
 
         spawnedWs._alwaysRelevant = true;
+        sim.RemoveActorFromFamily(spawnedWs);
 
         string callsign = PickNextCallsign();
         int outfitIdx = Members.Count + 1;
@@ -453,30 +642,25 @@ public static class SquadManager
             OutfitIndex = outfitIdx,
             RaceIndex = raceIdx,
             Role = initialRole,
-            Order = SquadOrder.Auto,
+            Order = initialOrder,
             Weapon = WeaponStyle.RoleDefault,
+            HasAnchor = true,
+            AnchorX = anchorPos.x,
+            AnchorY = anchorPos.y,
+            AnchorZ = anchorPos.z,
             IsPendingRescue = !instant,
-            IsPlayerModel = useSoldierPrefab
+            IsPlayerModel = useSoldierPrefab,
+            OriginCampId = originCampId
         };
 
         var member = new CompanionMember(record, spawnedWs);
         Members.Add(member);
         RefreshRecruitedSoldierIds();
-
-        if (!bypassCooldown)
-        {
-            _nextRecruitTime = Time.time + SquadConfig.GetRecruitCooldown();
-        }
+        RefreshFriendlyPointers();
 
         FinalizeSpawnedMember(member, instant).RunCoro();
         BroadcastCurrentSquad();
-
-        string roleName = SquadRoleInfo.DisplayName(initialRole);
-        string msg = instant
-            ? $"{callsign} ({roleName}) joined your squad ({Members.Count}/{maxCompanions})."
-            : $"Flare answered — injured {roleName} ({callsign}) spotted nearby!";
-        SquadNet.Event.SendFeedback(requesterPlayerId, msg);
-        RLog.Msg($"[CombatSquad] Spawned {callsign} ({spawnType}, Role={roleName}, UniqueId={record.UniqueId}) at {spawnPos}.");
+        return member;
     }
 
     public static void OnRobbyHelpedUp(Robby robby, Transform helpingPlayer)
@@ -488,7 +672,9 @@ public static class SquadManager
         if (member == null || !member.Record.IsPendingRescue) return;
 
         member.Record.IsPendingRescue = false;
+        CampRecruitmentManager.MarkCampClaimed(member.Record.OriginCampId);
         RefreshRecruitedSoldierIds();
+        RefreshFriendlyPointers();
         if (robby._shoulderTap != null) robby._shoulderTap.EnableShoulderTap(false);
 
         if (VailWorldSimulation.TryGetInstance(out var sim) && sim != null)
@@ -498,18 +684,68 @@ public static class SquadManager
 
         BroadcastCurrentSquad();
 
-        int max = SquadConfig.GetMaxCompanions();
-        string msg = $"{member.Record.Callsign} rescued and ready ({Members.Count}/{max})!";
-        SquadNet.ShowLocalHudMessage(msg);
-
+        ulong helperPlayerId = SquadNet.Me;
         if (BoltNetwork.isServer && helpingPlayer != null)
         {
             var e = helpingPlayer.GetComponent<BoltEntity>();
-            if (e != null && e.isAttached && e.networkId.PackedValue != SquadNet.Me)
+            if (e != null && e.isAttached)
             {
-                SquadNet.Event.SendFeedback(e.networkId.PackedValue, msg);
+                helperPlayerId = e.networkId.PackedValue;
             }
         }
+
+        // Open the 3-button Post-Recruit Assignment Popup on the rescuing player
+        SquadNet.Event.SendOpenRecruitChoice(helperPlayerId, member.Record.UniqueId, member.Record.Callsign);
+    }
+
+    public static void ApplyRecruitChoice(
+        int uniqueId,
+        SquadRole role,
+        SquadOrder order,
+        bool deployToBase,
+        Vector3 fallbackPos,
+        ulong requesterId)
+    {
+        if (BoltNetwork.isClient) return;
+        var m = FindMemberByUniqueId(uniqueId);
+        if (m == null) return;
+
+        m.Record.Role = role;
+        m.Record.Order = role == SquadRole.Builder ? SquadOrder.StayAtBase : order;
+        m.CombatTarget = null;
+        m.IsHoldingAtGoal = false;
+        m.HasCachedPost = false;
+
+        Vector3 basePos = BaseAnchorTracker.GetBaseOrFallback(fallbackPos);
+        m.SetAnchor(basePos);
+
+        if (deployToBase && m.LiveActor != null && !m.LiveActor.IsDead())
+        {
+            if (Vector3.SqrMagnitude(m.LiveActor.Position() - basePos) > 225f &&
+                BaseAnchorTracker.TryFindSafeBaseSpawnPoint(basePos, m.Record.OutfitIndex, out var safePos))
+            {
+                Vector3 face = basePos - safePos;
+                face.y = 0f;
+                Quaternion rot = face.sqrMagnitude > 0.01f ? Quaternion.LookRotation(face.normalized) : Quaternion.identity;
+                m.LiveActor.SetPositionAndRotation(safePos, rot, true);
+                m.ClearNavPath();
+                NavigationModule.StopAtPost(m);
+            }
+        }
+
+        RefreshFriendlyPointers();
+        m.InvalidateLoadout();
+        if (VailWorldSimulation.TryGetInstance(out var sim) && sim != null)
+        {
+            m.ApplyFullLoadout(sim);
+        }
+
+        BroadcastCurrentSquad();
+
+        string destLabel = deployToBase
+            ? (BaseAnchorTracker.HasBase ? "deployed to your Last Slept Base" : "stationed at base post")
+            : "accompanying you";
+        SquadNet.Event.SendFeedback(requesterId, $"{m.Record.Callsign} assigned as {SquadRoleInfo.DisplayName(role)} ({destLabel}).");
     }
 
     public static void SetMemberRole(int uniqueId, SquadRole role, Vector3 anchorPos, ulong requesterId)
@@ -519,22 +755,16 @@ public static class SquadManager
         if (m == null) return;
 
         m.Record.Role = role;
-        m.Record.Order = SquadOrder.Auto;
+        m.Record.Order = role == SquadRole.Builder ? SquadOrder.StayAtBase : m.Record.Order;
         m.CombatTarget = null;
-        m.HasWorkSubGoal = false;
         m.IsHoldingAtGoal = false;
-        m.CarriedItemId = 0;
+        m.HasCachedPost = false;
+        m.RoleWorkTimer = 0f;
 
-        if (role == SquadRole.Builder || role == SquadRole.Cook || role == SquadRole.Gatherer || role == SquadRole.Guard)
-        {
-            m.SetAnchor(anchorPos);
-        }
-        else
-        {
-            m.Record.HasAnchor = false;
-        }
+        Vector3 basePos = BaseAnchorTracker.GetBaseOrFallback(anchorPos);
+        m.SetAnchor(basePos);
 
-        m.SetModControlled(false);
+        RefreshFriendlyPointers();
         m.InvalidateLoadout();
         if (VailWorldSimulation.TryGetInstance(out var sim) && sim != null)
         {
@@ -542,7 +772,7 @@ public static class SquadManager
         }
 
         BroadcastCurrentSquad();
-        SquadNet.Event.SendFeedback(requesterId, $"{m.Record.Callsign} assigned role: {SquadRoleInfo.DisplayName(role)}.");
+        SquadNet.Event.SendFeedback(requesterId, $"{m.Record.Callsign} role: {SquadRoleInfo.DisplayName(role)}.");
     }
 
     public static void SetMemberOrder(int uniqueId, SquadOrder order, Vector3 anchorPos, ulong requesterId)
@@ -551,27 +781,26 @@ public static class SquadManager
         var m = FindMemberByUniqueId(uniqueId);
         if (m == null) return;
 
+        if (m.Record.Role == SquadRole.Builder)
+        {
+            m.Record.Order = SquadOrder.StayAtBase;
+            SquadNet.Event.SendFeedback(requesterId, $"{m.Record.Callsign} is a Builder and always stays at base.");
+            BroadcastCurrentSquad();
+            return;
+        }
+
         m.Record.Order = order;
         m.CombatTarget = null;
-        m.HasWorkSubGoal = false;
         m.IsHoldingAtGoal = false;
+        m.HasCachedPost = false;
 
-        if (order == SquadOrder.GuardHere)
+        if (order == SquadOrder.StayAtBase && !m.Record.HasAnchor)
         {
-            m.SetAnchor(anchorPos);
-        }
-        else if (order == SquadOrder.Follow || order == SquadOrder.Auto)
-        {
-            m.Record.HasAnchor = false;
-        }
-
-        if (order == SquadOrder.Passive || order == SquadOrder.Auto)
-        {
-            m.SetModControlled(false);
+            m.SetAnchor(BaseAnchorTracker.GetBaseOrFallback(anchorPos));
         }
 
         BroadcastCurrentSquad();
-        SquadNet.Event.SendFeedback(requesterId, $"{m.Record.Callsign} order: {SquadRoleInfo.OrderDisplayName(order)}.");
+        SquadNet.Event.SendFeedback(requesterId, $"{m.Record.Callsign}: {SquadRoleInfo.OrderDisplayName(order)}.");
     }
 
     public static void SetMemberWeapon(int uniqueId, WeaponStyle weapon, ulong requesterId)
@@ -581,50 +810,74 @@ public static class SquadManager
         if (m == null) return;
 
         m.Record.Weapon = weapon;
-        m.InvalidateLoadout();
-        if (VailWorldSimulation.TryGetInstance(out var sim) && sim != null)
+        if (m.Record.Role != SquadRole.Builder)
         {
-            m.ApplyFullLoadout(sim);
+            m.InvalidateLoadout();
+            if (VailWorldSimulation.TryGetInstance(out var sim) && sim != null)
+            {
+                m.ApplyFullLoadout(sim);
+            }
         }
 
         BroadcastCurrentSquad();
-        SquadNet.Event.SendFeedback(requesterId, $"{m.Record.Callsign} equipped: {SquadRoleInfo.WeaponDisplayName(weapon)}.");
+        SquadNet.Event.SendFeedback(requesterId, $"{m.Record.Callsign} weapon: {SquadRoleInfo.WeaponDisplayName(weapon)}.");
     }
 
-    public static void ExecuteSquadOrder(SquadOrder order, Vector3 leaderPos, bool rallyNow, ulong requesterId)
+    public static void SetAllSoldiersOrder(SquadOrder order, Vector3 leaderPos, ulong requesterId)
     {
         if (BoltNetwork.isClient) return;
 
+        int updated = 0;
+        Vector3 basePos = BaseAnchorTracker.GetBaseOrFallback(leaderPos);
         for (int i = 0; i < Members.Count; i++)
         {
             var m = Members[i];
-            if (m.Record.IsPendingRescue) continue;
+            if (m.Record.IsPendingRescue || m.Record.Role != SquadRole.Soldier) continue;
 
             m.Record.Order = order;
             m.CombatTarget = null;
-            m.HasWorkSubGoal = false;
             m.IsHoldingAtGoal = false;
-
-            if (order == SquadOrder.GuardHere)
-            {
-                float angle = i * (Mathf.PI * 2f / System.Math.Max(1, Members.Count));
-                Vector3 post = leaderPos + new Vector3(Mathf.Cos(angle) * 3f, 0f, Mathf.Sin(angle) * 3f);
-                m.SetAnchor(post);
-            }
-            else if (order == SquadOrder.Follow || order == SquadOrder.Auto)
-            {
-                m.Record.HasAnchor = false;
-            }
-
-            if (rallyNow && m.LiveActor != null && !m.LiveActor.IsDead())
-            {
-                CombatModule.CheckCatchUpTeleport(m, leaderPos, 35f);
-            }
+            m.HasCachedPost = false;
+            if (!m.Record.HasAnchor) m.SetAnchor(basePos);
+            updated++;
         }
 
         BroadcastCurrentSquad();
-        string label = rallyNow ? "Squad rallying to your position!" : $"All soldiers: {SquadRoleInfo.OrderDisplayName(order)}.";
-        SquadNet.Event.SendFeedback(requesterId, label);
+        SquadNet.Event.SendFeedback(requesterId, $"{updated} Soldier(s): {SquadRoleInfo.OrderDisplayName(order)}.");
+    }
+
+    public static void SetSquadBasePosition(Vector3 pos, ulong requesterId)
+    {
+        if (BoltNetwork.isClient) return;
+        BaseAnchorTracker.SetManualBase(pos);
+        UpdateAnchoredSoldiersToBase(pos);
+        BroadcastCurrentSquad();
+        SquadNet.Event.SendFeedback(requesterId, "Squad Base Anchor updated to your current location.");
+    }
+
+    public static void SetBuilderRadius(float meters, ulong requesterId)
+    {
+        if (BoltNetwork.isClient) return;
+        SquadConfig.SetBuilderBaseRadius(meters);
+        float actual = SquadConfig.GetBuilderBaseRadius();
+        for (int i = 0; i < Members.Count; i++)
+        {
+            if (Members[i].Record.Role == SquadRole.Builder)
+            {
+                Members[i].IsHoldingAtGoal = false;
+                Members[i].ClearNavPath();
+            }
+        }
+        BroadcastCurrentSquad();
+        SquadNet.Event.SendFeedback(requesterId, $"Builder work radius set to {actual:F0}m.");
+    }
+
+    public static void UpdateAnchoredSoldiersToBase(Vector3 basePos)
+    {
+        for (int i = 0; i < Members.Count; i++)
+        {
+            Members[i].SetAnchor(basePos);
+        }
     }
 
     public static bool DismissByUniqueId(int uniqueId, ulong requesterId)
@@ -640,6 +893,7 @@ public static class SquadManager
                 RemoveMemberEntity(Members[i], sim);
                 Members.RemoveAt(i);
                 RefreshRecruitedSoldierIds();
+                RefreshFriendlyPointers();
                 BroadcastCurrentSquad();
                 SquadNet.Event.SendFeedback(requesterId, $"{callsign} dismissed from squad.");
                 return true;
@@ -662,6 +916,7 @@ public static class SquadManager
             }
             Members.Clear();
             RefreshRecruitedSoldierIds();
+            RefreshFriendlyPointers();
             BroadcastCurrentSquad();
             return count;
         }
@@ -687,6 +942,7 @@ public static class SquadManager
         RemoveMemberEntity(Members[bestIdx], sim);
         Members.RemoveAt(bestIdx);
         RefreshRecruitedSoldierIds();
+        RefreshFriendlyPointers();
         BroadcastCurrentSquad();
         return 1;
     }
@@ -699,6 +955,18 @@ public static class SquadManager
             {
                 return Members[i];
             }
+        }
+        return null;
+    }
+
+    public static VailActor FindLiveActorByUniqueId(int uniqueId)
+    {
+        var active = VailActorManager.GetActiveActors();
+        if (active == null) return null;
+        for (int i = 0; i < active.Length; i++)
+        {
+            var a = active[i];
+            if (a != null && a.UniqueId == uniqueId) return a;
         }
         return null;
     }
@@ -744,6 +1012,7 @@ public static class SquadManager
                     member.LiveActor._animator.SetBool("injured", true);
                 }
                 member.ApplyFullLoadout(sim);
+                RefreshFriendlyPointers();
                 yield break;
             }
         }
@@ -772,6 +1041,7 @@ public static class SquadManager
                     }
                 }
                 member.ApplyFullLoadout(sim);
+                RefreshFriendlyPointers();
                 yield break;
             }
         }
@@ -835,7 +1105,7 @@ public static class SquadManager
             float dist = UnityEngine.Random.Range(minDist, maxDist);
             var candidate = new Vector3(
                 origin.x + Mathf.Cos(angle) * dist,
-                origin.y + 15f,
+                origin.y + 1.4f,
                 origin.z + Mathf.Sin(angle) * dist);
 
             if (!TrySampleGround(candidate, origin.y, terrain, out float groundY))
@@ -855,17 +1125,19 @@ public static class SquadManager
 
     private static bool TrySampleGround(Vector3 highPoint, float refY, Terrain terrain, out float groundY)
     {
-        var hits = Physics.RaycastAll(highPoint, Vector3.down, 45f, ~0, QueryTriggerInteraction.Ignore);
+        var hits = Physics.RaycastAll(highPoint, Vector3.down, 25f, ~0, QueryTriggerInteraction.Ignore);
         float bestY = float.MinValue;
         bool found = false;
+        float maxSurfaceY = refY + 1.0f;
 
         if (hits != null)
         {
             for (int i = 0; i < hits.Length; i++)
             {
                 var h = hits[i];
-                if (h.collider == null || h.collider.isTrigger) continue;
-                if (h.collider.GetComponentInParent<VailActor>() != null) continue;
+                if (BaseAnchorTracker.IsInvalidSpawnSurfaceHit(h, maxSurfaceY)) continue;
+                Vector3 foot = new(highPoint.x, h.point.y, highPoint.z);
+                if (!BaseAnchorTracker.HasHeadroom(foot, 1.80f)) continue;
                 if (h.point.y > bestY)
                 {
                     bestY = h.point.y;
@@ -888,18 +1160,6 @@ public static class SquadManager
 
         groundY = refY;
         return false;
-    }
-
-    public static VailActor FindLiveActorByUniqueId(int uniqueId)
-    {
-        var active = VailActorManager.GetActiveActors();
-        if (active == null) return null;
-        for (int i = 0; i < active.Length; i++)
-        {
-            var a = active[i];
-            if (a != null && a.UniqueId == uniqueId) return a;
-        }
-        return null;
     }
 
     private static CompanionMember FindMemberByUniqueId(int uniqueId)
@@ -970,7 +1230,7 @@ public static class SquadManager
         }
 
         var sb = new StringBuilder();
-        sb.Append($"Squad: {Members.Count}/{SquadConfig.GetMaxCompanions()}");
+        sb.Append($"Squad: {Members.Count}/{SquadConfig.GetMaxCompanions()} | BaseSet={BaseAnchorTracker.HasBase}");
         for (int i = 0; i < Members.Count; i++)
         {
             var m = Members[i];
@@ -978,6 +1238,57 @@ public static class SquadManager
             sb.Append($" | {m.Record.Callsign}#{m.Record.UniqueId}[{SquadRoleInfo.DisplayName(m.Record.Role)}/{SquadRoleInfo.OrderDisplayName(m.Record.Order)}/{state}]");
         }
         return sb.ToString();
+    }
+
+    public static void StartDebugTelemetry(string targetFilter)
+    {
+        _debugRunId++;
+        int runId = _debugRunId;
+        RLog.Msg($"[CombatSquad] Starting 10s AI telemetry for '{targetFilter}'...");
+        DebugTelemetryRoutine(targetFilter, runId).RunCoro();
+    }
+
+    private static IEnumerator DebugTelemetryRoutine(string targetFilter, int runId)
+    {
+        bool all = string.IsNullOrEmpty(targetFilter) || targetFilter.Equals("all", StringComparison.OrdinalIgnoreCase);
+
+        for (int sec = 0; sec < 10; sec++)
+        {
+            if (_debugRunId != runId) yield break;
+
+            if (Members.Count == 0)
+            {
+                RLog.Msg("[CombatSquad][Debug] No active squad soldiers.");
+                yield break;
+            }
+
+            for (int i = 0; i < Members.Count; i++)
+            {
+                var m = Members[i];
+                if (!all && !string.Equals(m.Record.Callsign, targetFilter, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var a = m.LiveActor;
+                if (a == null)
+                {
+                    RLog.Msg($"[CombatSquad][Debug t+{sec}s] {m.Record.Callsign}: LiveActor=null (WorldSim={m.WorldActor != null})");
+                    continue;
+                }
+
+                float animSpd = a._animator != null ? a._animator.GetFloat("Speed") : -1f;
+                float animDir = a._animator != null ? a._animator.GetFloat("Direction") : -1f;
+                Vector3 pos = a.Position();
+                float distGoal = m.PathGoal != Vector3.zero ? Vector3.Distance(pos, m.PathGoal) : -1f;
+                float distAnchor = m.Record.HasAnchor ? Vector3.Distance(pos, m.AnchorOrCurrentPos(pos)) : -1f;
+
+                RLog.Msg(
+                    $"[CombatSquad][Debug t+{sec}s] {m.Record.Callsign} | Role={m.Record.Role} Mode={m.Record.Order} Loc={m.LocomotionState} " +
+                    $"ModCtrl={m.IsModControlled} BaseAnchored={m.IsBaseAnchored} CurSpd={m.CurrentAnimSpeed:F2} AnimSpd={animSpd:F2} Dir={animDir:F2} " +
+                    $"hasPath={a._hasPath} DistGoal={distGoal:F1} DistAnchor={distAnchor:F1} HasTarget={m.CombatTarget != null}");
+            }
+
+            yield return new WaitForSeconds(1.0f);
+        }
     }
 
     public static void InspectRobby()
@@ -999,23 +1310,6 @@ public static class SquadManager
 
             var robby = CompanionMember.FindRobbyComponent(a);
             RLog.Msg($"[CombatSquad] Actor Type={a.TypeId} UID={a.UniqueId} HP={a.GetHealth():F1}/{a.GetMaxHealth():F1} RobbyComp={robby != null} Root={a.transform.root.name}");
-
-            var clothSys = a.GetComponentInChildren<PlayerClothingSystem>(true);
-            if (clothSys != null && clothSys._allClothing != null)
-            {
-                RLog.Msg($"[CombatSquad]   Clothing options={clothSys._allClothing.Count}");
-            }
-
-            var armourSys = a.GetComponentInChildren<PlayerArmourSystem>(true);
-            if (armourSys != null && armourSys._armourPieces != null)
-            {
-                RLog.Msg($"[CombatSquad]   Armour pieces={armourSys._armourPieces.Count}, slots={(armourSys.GetSlotOrder() != null ? armourSys.GetSlotOrder().Count : 0)}");
-                for (int p = 0; p < armourSys._armourPieces.Count; p++)
-                {
-                    var piece = armourSys._armourPieces[p];
-                    RLog.Msg($"    Armour[{p}]: itemId={piece?._itemId}, hasRenderable={piece?._renderable != null}");
-                }
-            }
         }
     }
 }

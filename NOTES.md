@@ -70,3 +70,43 @@ All types and members below were verified against the generated IL2CPP interop a
   - `ABPath.Construct(Vector3, Vector3, OnPathDelegate)`, `Path.IsDone()`, `Path.CompleteState` (`Complete=2, Partial=3`), `Path.vectorPath`
   - `NNConstraint.Walkable`, `GraphMask.everything`, `VailActor.GetNavGraphMask()`, `VailActor.CheckAutoJump()`, `VailActor._animator` (`PointAtEnemies(Bool)`, `PushDoor(Bool)`)
   - `Sons.Weapon.RangedWeapon._trajectoryPathPrefab`, `RangedWeaponController._gunShotAudioEvent`, `RangedWeaponController._muzzleFlashPrefab`, `MuzzleFlash.Fire()`
+
+## Phase 0 Verified Locomotion & Action Signatures (v0.3.2)
+Verified via `TypeDump` + `dnlib` `CallerCountAttribute` inspection against `<GameDir>\_Redloader\Game\Sons.Ai.Vail.dll` and `Sons.dll`:
+- `Sons.Ai.Vail.VailActor.ChooseNextAction(Priority)` -> `Boolean`, `CallerCount(0)` (inlined by IL2CPP; keep existing patch + patch `PerformAction`/`UpdateActiveAction`)
+- `Sons.Ai.Vail.VailActor.PerformAction(Group, IStimuli, Thought, Boolean)` -> `Void`, `CallerCount(2)` — **Patch Prefix**
+- `Sons.Ai.Vail.VailActor.UpdateActiveAction()` -> `Boolean`, `CallerCount(1)` — **Patch Prefix**
+- `Sons.Ai.Vail.VailActor.UpdatePathMove()` -> `Void`, `CallerCount(3)` — **Patch Prefix**
+- `Sons.Ai.Vail.VailActor.SetPathGoalRotation()` -> `Void`, `CallerCount(5)` — **Patch Prefix**
+- `Sons.Ai.Vail.VailActor.UpdateAnimatorParamBlends(Single deltaTime)` -> `Void`, `CallerCount(2)` — **Patch Prefix**
+- `Sons.Ai.Vail.VailActor.TickActorMovementServer(Single deltaTime)` -> `Void`, `CallerCount(1)` (158 xrefs; handles grounding & Bolt sync — **DO NOT patch**)
+- `Sons.Ai.Vail.VailActor.ClearPath()` -> `Void`, `CallerCount(6)` — **Call on takeover & in `EnforceNativeSilence`**
+- `Sons.Ai.Vail.VailActor.HoldAtTarget()` -> `Void`, `CallerCount(0)` — **Call on takeover & in `EnforceNativeSilence`**
+- `Sons.Gameplay.Robby.ServerUpdate()` -> `Void`, `CallerCount(0)` (inlined into `Robby.Update()` — **DO NOT patch**; patch callees below)
+- `Sons.Gameplay.Robby.UpdateAnimationVars()` -> `Void`, `CallerCount(1)` — **Patch Prefix**
+- `Sons.Gameplay.Robby.ServerUpdateOrders()` -> `Void`, `CallerCount(2)` — **Patch Prefix**
+- `Sons.Gameplay.Robby.ServerUpdateWaitingForOrders()` -> `Void`, `CallerCount(2)` — **Patch Prefix**
+- `Sons.Ai.Vail.VailWorldSimulation.RemoveActorFromFamily(WorldSimActor actor)` -> `Void` — **Call on spawn**
+
+## Verified v0.4.0 APIs (Invincibility, Sleeping Base, Camps, Blueprints)
+- **Builder Invincibility (`VailActor` / `Robby`)**:
+  - `VailActor.DamageActor(Single, Boolean)` -> `Boolean`, `CallerCount(2)` — **Patch Prefix**
+  - `VailActor.ReceivedDamage(...)` -> `Void`, `CallerCount(1)` — **Patch Prefix**
+  - `VailActor.HandleKnockBack(...)` -> `Void`, `CallerCount(1)` — **Patch Prefix**
+  - `VailActor.OnEnterDying()` -> `Void`, `CallerCount(2)` — **Patch Prefix**
+  - `VailActor.ForceDeath()` -> `Void`, `CallerCount(2)` — **Patch Prefix**
+  - `Robby.SetInjuredState(InjuredState)` -> `Void`, `CallerCount(5)` — **Patch Prefix**
+- **Sleeping / Last Base**:
+  - `Sons.Gameplay.SleepingManager.DoSleep()` (`CallerCount(3)`), `OnWakeUp()` (`CallerCount(1)`)
+- **World Camps / Zones**:
+  - `Sons.Ai.Vail.StimuliTypes.CampSiteStimuli`
+  - `VailWorldSimulation.GetVailZones()` -> `List<VailZoneBase>`, `ZoneType()` (`CannibalVillage=0, CreepyCave=1, Bunker=2`), `GetCenterPosition()`
+- **Blueprints**:
+  - `Sons.Crafting.Structures.StructureCraftingNode.StructureNodes` (static `List<StructureCraftingNode>`), `GetMaxDiameter()`, `GetNextRequiredIngredientId()`, `TryAddIngredient(int, int, bool)`, `IsStructureComplete()`
+  - **v0.4.2 Builder Traps Verified**:
+    1. `DontDestroyOnLoad` + `BoltEntity.isAttached`: In singleplayer, live placed objects can sit in `DontDestroyOnLoad` with `BoltEntity.isAttached == false` (returns `true` only when Bolt multiplayer is active). `IsTemplatePrefab` must only require `BoltEntity.isAttached` when `BoltNetwork.isServer || BoltNetwork.isClient`, and live `StructureCraftingNode.StructureNodes` / `StructureCraftingSystem._activeStructureNodes` entries should be trusted directly.
+    2. `StructureCraftingNode` multi-ingredient resolution: `TryGetNextBlueprintIngredient` should query `GetNextRequiredIngredientId()` first (respecting `_requiresAllPreviousIngredients`), then `Sons_Ai_Vail_IVailCraftingNode_GetNextItem`, then iterate `_craftingIngredientLinks` with per-link isolated `try/catch` and validate `NextAddTransform()` is within 15m of `node.transform.position` before using its position; base radius filtering must always include `node.transform.position`.
+    3. `TryAddIngredient` / fallback: If `TryAddIngredient(id, 1, false)` returns `false`, `TryContributeToBlueprint` falls through `Sons_Ai_Vail_IVailCraftingNode_TryAddItem(id, 1)` and per-link `CraftingIngredientLink.TryAddIngredient(linkId)` + `RefreshIngredientUI()` before temporarily skipping unbuildable nodes.
+  - **v0.4.3 Persistence & Spawn Raycast Traps Verified**:
+    1. `VailWorldSimulation` does not serialize `PlayerRobby` or `RemoveActorFromFamily` custom actors across save/reload (`sim.FindWorldActor(rec.UniqueId)` returns `null`). `RestorePendingMembers` must wait until `LocalPlayer.IsInWorld`, give vanilla `3s` to reattach, and then call `RespawnSavedMember` (updating `rec.UniqueId` to the new actor ID).
+    2. Spawn ground raycasts must start at `refY + 1.15f`, reject hits above `refY + 0.65f` (`normal.y < 0.72f`, `SolarPanelStructure`, `ElectricDeviceStructure`, `FenceStructure`, `DeckRailStructure`), and verify `1.8m` upward headroom so actors never spawn on rooftops or solar panels.

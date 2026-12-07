@@ -1,17 +1,11 @@
 using CombatSquad.Core;
-using CombatSquad.Network;
 using Construction;
 using HarmonyLib;
-using RedLoader.Utils;
 using Sons.Ai.Vail;
 using Sons.Crafting.Structures;
 using Sons.Gameplay;
-using Sons.Gameplay.Cooking;
-using Sons.Inventory;
 using Sons.Weapon;
-using TheForest.Utils;
 using TheForest.World;
-using UnityEngine;
 
 namespace CombatSquad.Patches;
 
@@ -51,6 +45,91 @@ internal static class PatchVailChooseNextAction
     }
 }
 
+[HarmonyPatch(typeof(VailActor), nameof(VailActor.PerformAction))]
+internal static class PatchVailPerformAction
+{
+    private static bool Prefix(VailActor __instance)
+    {
+        if (__instance == null || __instance.IsDead()) return true;
+        return !SquadManager.IsActorModControlled(__instance.Pointer);
+    }
+}
+
+[HarmonyPatch(typeof(VailActor), nameof(VailActor.UpdateActiveAction))]
+internal static class PatchVailUpdateActiveAction
+{
+    private static bool Prefix(VailActor __instance, ref bool __result)
+    {
+        if (__instance == null || __instance.IsDead()) return true;
+        if (SquadManager.IsActorModControlled(__instance.Pointer))
+        {
+            __result = false;
+            return false;
+        }
+        return true;
+    }
+}
+
+[HarmonyPatch(typeof(VailActor), nameof(VailActor.UpdatePathMove))]
+internal static class PatchVailUpdatePathMove
+{
+    private static bool Prefix(VailActor __instance)
+    {
+        if (__instance == null || __instance.IsDead()) return true;
+        return !SquadManager.IsActorModControlled(__instance.Pointer);
+    }
+}
+
+[HarmonyPatch(typeof(VailActor), nameof(VailActor.SetPathGoalRotation))]
+internal static class PatchVailSetPathGoalRotation
+{
+    private static bool Prefix(VailActor __instance)
+    {
+        if (__instance == null || __instance.IsDead()) return true;
+        return !SquadManager.IsActorModControlled(__instance.Pointer);
+    }
+}
+
+[HarmonyPatch(typeof(VailActor), nameof(VailActor.UpdateAnimatorParamBlends))]
+internal static class PatchVailUpdateAnimatorParamBlends
+{
+    private static bool Prefix(VailActor __instance)
+    {
+        if (__instance == null || __instance.IsDead()) return true;
+        return !SquadManager.IsActorModControlled(__instance.Pointer);
+    }
+}
+
+[HarmonyPatch(typeof(Robby), nameof(Robby.UpdateAnimationVars))]
+internal static class PatchRobbyUpdateAnimationVars
+{
+    private static bool Prefix(Robby __instance)
+    {
+        if (__instance == null || __instance._actor == null || __instance._actor.IsDead()) return true;
+        return !SquadManager.IsActorModControlled(__instance._actor.Pointer);
+    }
+}
+
+[HarmonyPatch(typeof(Robby), nameof(Robby.ServerUpdateOrders))]
+internal static class PatchRobbyServerUpdateOrders
+{
+    private static bool Prefix(Robby __instance)
+    {
+        if (__instance == null || __instance._actor == null || __instance._actor.IsDead()) return true;
+        return !SquadManager.IsActorModControlled(__instance._actor.Pointer);
+    }
+}
+
+[HarmonyPatch(typeof(Robby), nameof(Robby.ServerUpdateWaitingForOrders))]
+internal static class PatchRobbyServerUpdateWaitingForOrders
+{
+    private static bool Prefix(Robby __instance)
+    {
+        if (__instance == null || __instance._actor == null || __instance._actor.IsDead()) return true;
+        return !SquadManager.IsActorModControlled(__instance._actor.Pointer);
+    }
+}
+
 [HarmonyPatch(typeof(VailActor), nameof(VailActor.IsValidStimuli))]
 internal static class PatchVailValidStimuli
 {
@@ -67,28 +146,93 @@ internal static class PatchVailValidStimuli
     }
 }
 
-[HarmonyPatch(typeof(FlareWeaponController), nameof(FlareWeaponController.FireWeapon))]
-internal static class PatchFlareThrow
+// --- Peaceful, Invulnerable Builder Protections ---
+
+[HarmonyPatch(typeof(VailActor), nameof(VailActor.DamageActor))]
+internal static class PatchBuilderDamageActor
 {
-    private static float _lastLocalTriggerTime = -10f;
-
-    private static void Postfix(FlareWeaponController __instance)
+    private static bool Prefix(VailActor __instance, float damage, ref bool __result)
     {
-        if (LoaderEnvironment.IsDedicatedServer) return;
-        if (!LocalPlayer.IsInWorld || LocalPlayer.Transform == null) return;
-        if (__instance == null || !__instance.transform.IsChildOf(LocalPlayer.Transform)) return;
-        if (!__instance._isLit && !__instance.IsBurning) return;
-        if (Time.time - _lastLocalTriggerTime < 1.5f) return;
-
-        _lastLocalTriggerTime = Time.time;
-        SquadNet.Event.RequestRecruit(LocalPlayer.Transform.position);
+        if (__instance == null || damage <= 0f) return true;
+        if (SquadManager.IsInvulnerableBuilder(__instance.Pointer))
+        {
+            __result = false;
+            return false;
+        }
+        return true;
     }
 }
+
+[HarmonyPatch(typeof(VailActor), nameof(VailActor.ReceivedDamage))]
+internal static class PatchBuilderReceivedDamage
+{
+    private static bool Prefix(VailActor __instance, float amount)
+    {
+        if (__instance == null || amount <= 0f) return true;
+        return !SquadManager.IsInvulnerableBuilder(__instance.Pointer);
+    }
+}
+
+[HarmonyPatch(typeof(VailActor), nameof(VailActor.HandleKnockBack))]
+internal static class PatchBuilderHandleKnockBack
+{
+    private static bool Prefix(VailActor __instance)
+    {
+        if (__instance == null) return true;
+        return !SquadManager.IsInvulnerableBuilder(__instance.Pointer);
+    }
+}
+
+[HarmonyPatch(typeof(VailActor), nameof(VailActor.OnEnterDying))]
+internal static class PatchBuilderEnterDying
+{
+    private static bool Prefix(VailActor __instance)
+    {
+        if (__instance == null) return true;
+        return !SquadManager.IsInvulnerableBuilder(__instance.Pointer);
+    }
+}
+
+[HarmonyPatch(typeof(VailActor), nameof(VailActor.ForceDeath))]
+internal static class PatchBuilderForceDeath
+{
+    private static bool Prefix(VailActor __instance)
+    {
+        if (__instance == null) return true;
+        return !SquadManager.IsInvulnerableBuilder(__instance.Pointer);
+    }
+}
+
+[HarmonyPatch(typeof(Robby), nameof(Robby.SetInjuredState))]
+internal static class PatchBuilderInjuredState
+{
+    private static bool Prefix(Robby __instance, Robby.InjuredState newState)
+    {
+        if (__instance == null || __instance._actor == null || newState == Robby.InjuredState.None) return true;
+        return !SquadManager.IsInvulnerableBuilder(__instance._actor.Pointer);
+    }
+}
+
+// --- Last Slept Base Tracking ---
+
+[HarmonyPatch(typeof(SleepingManager), nameof(SleepingManager.OnWakeUp))]
+internal static class PatchSleepingWakeUp
+{
+    private static void Postfix() => BaseAnchorTracker.OnPlayerSlept();
+}
+
+[HarmonyPatch(typeof(SleepingManager), nameof(SleepingManager.DoSleep))]
+internal static class PatchSleepingDoSleep
+{
+    private static void Postfix() => BaseAnchorTracker.OnPlayerSlept();
+}
+
+// --- Recruitment Help-Up & Kelvin Notepad Isolation ---
 
 [HarmonyPatch(typeof(Robby), nameof(Robby.ServerHelpUp))]
 internal static class PatchRobbyHelpUp
 {
-    private static void Postfix(Robby __instance, Transform helpingPlayer)
+    private static void Postfix(Robby __instance, UnityEngine.Transform helpingPlayer)
     {
         if (BoltNetwork.isClient) return;
         SquadManager.OnRobbyHelpedUp(__instance, helpingPlayer);
@@ -145,28 +289,18 @@ internal static class PatchShoulderTapCanTap
     }
 }
 
+// --- Blueprints, Repairs & Doors WorldCache ---
+
 [HarmonyPatch(typeof(StructureCraftingNode), nameof(StructureCraftingNode.Start))]
 internal static class PatchBlueprintStart
 {
     private static void Postfix(StructureCraftingNode __instance) => WorldCache.RegisterBlueprint(__instance);
 }
 
-[HarmonyPatch(typeof(StructureStorage), nameof(StructureStorage.Awake))]
-internal static class PatchStorageAwake
+[HarmonyPatch(typeof(StructureCraftingSystem), nameof(StructureCraftingSystem.PlaceStructureNode))]
+internal static class PatchPlaceStructureNode
 {
-    private static void Postfix(StructureStorage __instance) => WorldCache.RegisterStorage(__instance);
-}
-
-[HarmonyPatch(typeof(DryingRackScrewStructure), nameof(DryingRackScrewStructure.Awake))]
-internal static class PatchDryingRackAwake
-{
-    private static void Postfix(DryingRackScrewStructure __instance) => WorldCache.RegisterDryingRack(__instance);
-}
-
-[HarmonyPatch(typeof(CookingSurface), nameof(CookingSurface.Awake))]
-internal static class PatchCookingSurfaceAwake
-{
-    private static void Postfix(CookingSurface __instance) => WorldCache.RegisterCookingSurface(__instance);
+    private static void Postfix() => WorldCache.RefreshBlueprintsNow();
 }
 
 [HarmonyPatch(typeof(ScrewStructureDestruction), nameof(ScrewStructureDestruction.Awake))]

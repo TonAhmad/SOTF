@@ -19,13 +19,14 @@ namespace CombatSquad.UI;
 
 public static class SquadCommandUi
 {
-    private const string PanelId = "CombatSquad_CommandPanel";
+    private const string MainPanelId = "CombatSquad_CommandPanel";
+    private const string RecruitPanelId = "CombatSquad_RecruitChoice";
     private const float PromptScanInterval = 0.15f;
     private const float TargetMaxDistance = 4.5f;
     private const float TargetMaxAngle = 28f;
     private const int MaxRosterButtons = 9;
 
-    // Opaque colors for HDRP linear UI rendering (alpha = 1)
+    // Opaque colors for HDRP linear UI rendering
     private static readonly Color BgPanel = new(0.06f, 0.08f, 0.11f, 1f);
     private static readonly Color BgSection = new(0.10f, 0.13f, 0.18f, 1f);
     private static readonly Color BtnNormal = new(0.16f, 0.21f, 0.28f, 1f);
@@ -36,33 +37,33 @@ public static class SquadCommandUi
     private static readonly Color ColorLabelMuted = new(0.68f, 0.74f, 0.82f, 1f);
     private static readonly Color ColorRoleHint = new(0.45f, 0.82f, 0.92f, 1f);
 
-    private static readonly SquadRole[] AllRoles =
-    {
-        SquadRole.Soldier, SquadRole.Guard, SquadRole.Hunter, SquadRole.Builder,
-        SquadRole.Cook, SquadRole.Gatherer, SquadRole.Medic
-    };
-
-    private static readonly SquadOrder[] AllOrders =
-    {
-        SquadOrder.Auto, SquadOrder.Follow, SquadOrder.GuardHere, SquadOrder.Attack, SquadOrder.Passive
-    };
-
     private static readonly WeaponStyle[] AllWeapons =
     {
-        WeaponStyle.RoleDefault, WeaponStyle.Rifle, WeaponStyle.Shotgun,
-        WeaponStyle.Pistol, WeaponStyle.Crossbow, WeaponStyle.TacticalBow
+        WeaponStyle.Rifle, WeaponStyle.Shotgun, WeaponStyle.Pistol, WeaponStyle.Crossbow, WeaponStyle.TacticalBow
     };
+
+    private static readonly float[] BuilderRadiusPresets = { 30f, 60f, 100f, 150f };
 
     private static SPanelOptions _panel;
     private static bool _panelBuilt;
     private static bool _panelOpen;
 
+    private static SPanelOptions _recruitPanel;
+    private static bool _recruitPanelBuilt;
+    private static bool _recruitPanelOpen;
+    private static SLabelOptions _recruitTitleLabel;
+    private static SLabelOptions _recruitSubLabel;
+    private static int _recruitPendingUid;
+
     private static SLabelOptions _selectedStatusLabel;
     private static SLabelOptions _roleHintLabel;
     private static readonly List<SBgButtonOptions> RosterButtons = new();
-    private static readonly List<SBgButtonOptions> RoleButtons = new();
-    private static readonly List<SBgButtonOptions> OrderButtons = new();
+    private static SBgButtonOptions _builderRoleBtn;
+    private static SBgButtonOptions _soldierRoleBtn;
+    private static SBgButtonOptions _accompanyBtn;
+    private static SBgButtonOptions _stayBaseBtn;
     private static readonly List<SBgButtonOptions> WeaponButtons = new();
+    private static readonly List<SBgButtonOptions> RadiusButtons = new();
     private static SBgButtonOptions _dismissButton;
 
     private static LinkUiElement _prompt;
@@ -78,32 +79,59 @@ public static class SquadCommandUi
     public static void Reset()
     {
         ClosePanel();
+        CloseRecruitPopup();
         HidePrompt();
         _hoveredActor = null;
         _hoveredRecord = null;
         _lastPromptText = null;
         _prompt = null;
         _selectedUniqueId = 0;
+        _recruitPendingUid = 0;
         _dismissArmed = false;
 
         if (_panelBuilt)
         {
-            try { SUIBuilder.RemovePanel(PanelId); } catch { }
+            try { SUIBuilder.RemovePanel(MainPanelId); } catch { }
             _panelBuilt = false;
             _panel = null;
             RosterButtons.Clear();
-            RoleButtons.Clear();
-            OrderButtons.Clear();
             WeaponButtons.Clear();
+            RadiusButtons.Clear();
+            _builderRoleBtn = null;
+            _soldierRoleBtn = null;
+            _accompanyBtn = null;
+            _stayBaseBtn = null;
             _dismissButton = null;
             _selectedStatusLabel = null;
             _roleHintLabel = null;
+        }
+
+        if (_recruitPanelBuilt)
+        {
+            try { SUIBuilder.RemovePanel(RecruitPanelId); } catch { }
+            _recruitPanelBuilt = false;
+            _recruitPanel = null;
+            _recruitTitleLabel = null;
+            _recruitSubLabel = null;
         }
     }
 
     public static void Tick()
     {
         if (LoaderEnvironment.IsDedicatedServer) return;
+
+        if (_recruitPanelOpen)
+        {
+            if (LocalPlayer.Transform == null)
+            {
+                CloseRecruitPopup();
+            }
+            else if (WasKeyPressedThisFrame(KeyCode.Escape))
+            {
+                SubmitRecruitChoice(SquadRole.Soldier, SquadOrder.Accompany, deployToBase: false);
+            }
+            return;
+        }
 
         var cmdKey = SquadConfig.GetCommandKeyCode();
 
@@ -148,7 +176,114 @@ public static class SquadCommandUi
 
     public static void LateUpdate()
     {
-        // SUI manages cursor & input cleanly without touching LocalPlayer.Animator.
+    }
+
+    public static void OpenRecruitChoicePopup(int uniqueId, string callsign)
+    {
+        if (LoaderEnvironment.IsDedicatedServer) return;
+
+        ClosePanel();
+        EnsureRecruitPopupBuilt();
+        if (!_recruitPanelBuilt || _recruitPanel == null) return;
+
+        _recruitPendingUid = uniqueId;
+        if (_recruitTitleLabel?.TextObject != null)
+        {
+            _recruitTitleLabel.TextObject.text = $"SURVIVOR RECRUITED — {callsign}";
+        }
+        if (_recruitSubLabel?.TextObject != null)
+        {
+            _recruitSubLabel.TextObject.text = BaseAnchorTracker.HasBase
+                ? "Base ready (Last Slept Shelter). Choose their role:"
+                : "No bed slept in yet (uses your current spot as base until you sleep):";
+        }
+
+        _recruitPanelOpen = true;
+        SUIBuilder.TogglePanel(RecruitPanelId, true);
+    }
+
+    private static void CloseRecruitPopup()
+    {
+        if (!_recruitPanelOpen) return;
+        _recruitPanelOpen = false;
+        _recruitPendingUid = 0;
+
+        try
+        {
+            SUIBuilder.TogglePanel(RecruitPanelId, false);
+        }
+        catch (Exception e)
+        {
+            RLog.Warning("[CombatSquad] Error closing recruit popup: " + e.Message);
+        }
+    }
+
+    private static void SubmitRecruitChoice(SquadRole role, SquadOrder order, bool deployToBase)
+    {
+        int uid = _recruitPendingUid;
+        CloseRecruitPopup();
+        if (uid == 0) return;
+
+        Vector3 fallbackPos = LocalPlayer.Transform != null ? LocalPlayer.Transform.position : Vector3.zero;
+        SquadNet.Event.RequestRecruitChoice(uid, role, order, deployToBase, fallbackPos);
+    }
+
+    private static void EnsureRecruitPopupBuilt()
+    {
+        if (_recruitPanelBuilt || SUIBuilder.SUIViewport == null) return;
+
+        try
+        {
+            _recruitPanel = CreateInactiveRegisteredPanel(RecruitPanelId);
+            _recruitPanel
+                .OverrideSorting(130)
+                .Anchor(AnchorType.MiddleCenter)
+                .Size(500f, 275f)
+                .Vertical(10f, "EC")
+                .Padding(20f)
+                .Background(BgPanel, EBackground.Round10, Image.Type.Sliced);
+
+            _recruitTitleLabel = SUIBuilder.SLabel
+                .Text("SURVIVOR RECRUITED")
+                .FontSize(18)
+                .FontStyle(FontStyles.Bold)
+                .Alignment(TextAlignmentOptions.Center)
+                .PHeight(28f)
+                .MHeight(28f);
+            _recruitPanel.Add(_recruitTitleLabel);
+
+            _recruitSubLabel = SUIBuilder.SLabel
+                .Text("Choose where to deploy your new teammate:")
+                .FontSize(12)
+                .FontColor(ColorRoleHint)
+                .Alignment(TextAlignmentOptions.Center)
+                .PHeight(22f)
+                .MHeight(22f);
+            _recruitPanel.Add(_recruitSubLabel);
+
+            var b1 = MakeButton("Builder -> Deploy to Base (Peaceful, Unkillable)", BtnActive,
+                () => SubmitRecruitChoice(SquadRole.Builder, SquadOrder.StayAtBase, true), fontSize: 13)
+                .PHeight(44f).MHeight(44f);
+            var b2 = MakeButton("Soldier -> Deploy to Base (Defends Base Perimeter)", BtnAccent,
+                () => SubmitRecruitChoice(SquadRole.Soldier, SquadOrder.StayAtBase, true), fontSize: 13)
+                .PHeight(44f).MHeight(44f);
+            var b3 = MakeButton("Soldier -> Accompany Me (Follows & Fights With You)", BtnNormal,
+                () => SubmitRecruitChoice(SquadRole.Soldier, SquadOrder.Accompany, false), fontSize: 13)
+                .PHeight(44f).MHeight(44f);
+
+            _recruitPanel.Add(b1);
+            _recruitPanel.Add(b2);
+            _recruitPanel.Add(b3);
+
+            _recruitPanelBuilt = true;
+        }
+        catch (Exception e)
+        {
+            RLog.Error("[CombatSquad] EnsureRecruitPopupBuilt failed: " + e);
+            try { SUIBuilder.RemovePanel(RecruitPanelId); } catch { }
+            _recruitPanelBuilt = false;
+            _recruitPanel = null;
+        }
     }
 
     private static bool WasKeyPressedThisFrame(KeyCode kc)
@@ -225,7 +360,7 @@ public static class SquadCommandUi
 
         RefreshPanelUi();
         _panelOpen = true;
-        SUIBuilder.TogglePanel(PanelId, true);
+        SUIBuilder.TogglePanel(MainPanelId, true);
     }
 
     private static void ClosePanel()
@@ -236,11 +371,29 @@ public static class SquadCommandUi
 
         try
         {
-            SUIBuilder.TogglePanel(PanelId, false);
+            SUIBuilder.TogglePanel(MainPanelId, false);
         }
         catch (Exception e)
         {
             RLog.Warning("[CombatSquad] Error closing command panel: " + e.Message);
+        }
+    }
+
+    private static SPanelOptions CreateInactiveRegisteredPanel(string id)
+    {
+        var holder = new GameObject("CombatSquad_PanelHolder");
+        holder.SetActive(false);
+
+        try
+        {
+            var panel = SUIBuilder.RegisterNewPanel(id, holder.transform, enableInput: true, toggleKey: null);
+            panel.Root.SetActive(false);
+            panel.Root.transform.SetParent(SUIBuilder.SUIViewport.transform, false);
+            return panel;
+        }
+        finally
+        {
+            UnityEngine.Object.Destroy(holder);
         }
     }
 
@@ -250,45 +403,31 @@ public static class SquadCommandUi
 
         try
         {
-            // SUI 0.8.6 input-lock fix: register under an inactive holder first so OnEnable doesn't lock InputState.Locked
-            var holder = new GameObject("CombatSquad_PanelHolder");
-            holder.SetActive(false);
-
-            try
-            {
-                _panel = SUIBuilder.RegisterNewPanel(PanelId, holder.transform, enableInput: true, toggleKey: null);
-                _panel.Root.SetActive(false);
-                _panel.Root.transform.SetParent(SUIBuilder.SUIViewport.transform, false);
-            }
-            finally
-            {
-                UnityEngine.Object.Destroy(holder);
-            }
-
+            _panel = CreateInactiveRegisteredPanel(MainPanelId);
             _panel
                 .OverrideSorting(120)
                 .Anchor(AnchorType.MiddleCenter)
-                .Size(780f, 560f)
-                .Vertical(10f, "EC")
-                .Padding(22f)
+                .Size(720f, 610f)
+                .Vertical(8f, "EC")
+                .Padding(18f)
                 .Background(BgPanel, EBackground.Round10, Image.Type.Sliced);
 
-            // 1. Header (36px)
-            var header = MakeRow(36f, 8f);
+            // 1. Header (34px)
+            var header = MakeRow(34f, 8f);
             header.Add(SUIBuilder.SLabel
                 .Text("COMBAT SQUAD COMMAND")
                 .FontSize(20)
                 .FontStyle(FontStyles.Bold)
                 .Alignment(TextAlignmentOptions.Left)
-                .PHeight(36f)
-                .MHeight(36f)
+                .PHeight(34f)
+                .MHeight(34f)
                 .FlexWidth(1f));
             header.Add(MakeButton("Close [X]", BtnDanger, ClosePanel, fontSize: 13, fixedWidth: 96f));
             _panel.Add(header);
 
-            // 2. Roster (18px + 42px)
-            _panel.Add(MakeSectionLabel("SQUAD ROSTER (Click a soldier to manage)"));
-            var rosterRow = MakeRow(42f, 6f);
+            // 2. Roster (18px + 40px)
+            _panel.Add(MakeSectionLabel("SQUAD ROSTER (Click a member to manage)"));
+            var rosterRow = MakeRow(40f, 6f);
             RosterButtons.Clear();
             for (int i = 0; i < MaxRosterButtons; i++)
             {
@@ -299,24 +438,24 @@ public static class SquadCommandUi
             }
             _panel.Add(rosterRow);
 
-            // 3. Selected Soldier Status Card (54px)
+            // 3. Selected Status Card (52px)
             var statusCard = SUIBuilder.SContainer
                 .Vertical(2f, "EC")
                 .Padding(12f, 12f, 6f, 6f)
                 .Background(BgSection, EBackground.Round8, Image.Type.Sliced)
-                .PHeight(54f)
-                .MHeight(54f)
+                .PHeight(52f)
+                .MHeight(52f)
                 .FlexWidth(1f);
 
             _selectedStatusLabel = SUIBuilder.SLabel
-                .Text("No soldier selected")
+                .Text("No squad members recruited yet.")
                 .FontSize(14)
                 .FontStyle(FontStyles.Bold)
                 .Alignment(TextAlignmentOptions.Left)
                 .PHeight(22f)
                 .MHeight(22f);
             _roleHintLabel = SUIBuilder.SLabel
-                .Text("Throw a lit Flare to recruit a tactical soldier.")
+                .Text("Explore abandoned camps to rescue & recruit survivors.")
                 .FontSize(12)
                 .FontColor(ColorRoleHint)
                 .Alignment(TextAlignmentOptions.Left)
@@ -327,35 +466,28 @@ public static class SquadCommandUi
             statusCard.Add(_roleHintLabel);
             _panel.Add(statusCard);
 
-            // 4. Assign Role (18px + 40px)
+            // 4. Role (18px + 38px)
             _panel.Add(MakeSectionLabel("ASSIGN ROLE"));
-            var roleRow = MakeRow(40f, 6f);
-            RoleButtons.Clear();
-            for (int i = 0; i < AllRoles.Length; i++)
-            {
-                var role = AllRoles[i];
-                var btn = MakeButton(SquadRoleInfo.DisplayName(role), BtnNormal, () => OnAssignRole(role), fontSize: 13);
-                RoleButtons.Add(btn);
-                roleRow.Add(btn);
-            }
+            var roleRow = MakeRow(38f, 8f);
+            _builderRoleBtn = MakeButton("Builder (Base Only)", BtnNormal, () => OnAssignRole(SquadRole.Builder), fontSize: 13);
+            _soldierRoleBtn = MakeButton("Soldier (Combat)", BtnNormal, () => OnAssignRole(SquadRole.Soldier), fontSize: 13);
+            roleRow.Add(_builderRoleBtn);
+            roleRow.Add(_soldierRoleBtn);
             _panel.Add(roleRow);
 
-            // 5. Soldier Order (18px + 40px)
-            _panel.Add(MakeSectionLabel("SOLDIER ORDER"));
-            var orderRow = MakeRow(40f, 6f);
-            OrderButtons.Clear();
-            for (int i = 0; i < AllOrders.Length; i++)
-            {
-                var order = AllOrders[i];
-                var btn = MakeButton(SquadRoleInfo.OrderDisplayName(order), BtnNormal, () => OnSetOrder(order), fontSize: 13);
-                OrderButtons.Add(btn);
-                orderRow.Add(btn);
-            }
+            // 5. Deployment Mode & Base (18px + 38px)
+            _panel.Add(MakeSectionLabel("SOLDIER DEPLOYMENT & BASE"));
+            var orderRow = MakeRow(38f, 8f);
+            _accompanyBtn = MakeButton("Accompany Me", BtnNormal, () => OnSetOrder(SquadOrder.Accompany), fontSize: 13);
+            _stayBaseBtn = MakeButton("Stay at Base", BtnNormal, () => OnSetOrder(SquadOrder.StayAtBase), fontSize: 13);
+            orderRow.Add(_accompanyBtn);
+            orderRow.Add(_stayBaseBtn);
+            orderRow.Add(MakeButton("Set Base Here", BtnAccent, OnSetBaseHere, fontSize: 13));
             _panel.Add(orderRow);
 
-            // 6. Weapon Loadout (18px + 40px)
-            _panel.Add(MakeSectionLabel("WEAPON LOADOUT"));
-            var weaponRow = MakeRow(40f, 6f);
+            // 6. Weapon Loadout (18px + 38px)
+            _panel.Add(MakeSectionLabel("SOLDIER WEAPON LOADOUT"));
+            var weaponRow = MakeRow(38f, 6f);
             WeaponButtons.Clear();
             for (int i = 0; i < AllWeapons.Length; i++)
             {
@@ -366,19 +498,29 @@ public static class SquadCommandUi
             }
             _panel.Add(weaponRow);
 
-            // 7. Squad-Wide Radio Commands (18px + 42px)
-            _panel.Add(MakeSectionLabel("SQUAD-WIDE RADIO COMMANDS (All Soldiers)"));
-            var radioRow = MakeRow(42f, 6f);
-            radioRow.Add(MakeButton("Rally All", BtnAccent, () => OnSquadOrder(SquadOrder.Follow, true), fontSize: 13));
-            radioRow.Add(MakeButton("All Follow", BtnAccent, () => OnSquadOrder(SquadOrder.Follow, false), fontSize: 13));
-            radioRow.Add(MakeButton("All Hold", BtnAccent, () => OnSquadOrder(SquadOrder.GuardHere, false), fontSize: 13));
-            radioRow.Add(MakeButton("All Attack", BtnAccent, () => OnSquadOrder(SquadOrder.Attack, false), fontSize: 13));
-            radioRow.Add(MakeButton("All Roles", BtnAccent, () => OnSquadOrder(SquadOrder.Auto, false), fontSize: 13));
-            radioRow.Add(MakeButton("All Stand", BtnAccent, () => OnSquadOrder(SquadOrder.Passive, false), fontSize: 13));
-            _panel.Add(radioRow);
+            // 7. Builder Work Radius (18px + 38px)
+            _panel.Add(MakeSectionLabel("BUILDER WORK RADIUS (From Base Anchor)"));
+            var radiusRow = MakeRow(38f, 8f);
+            RadiusButtons.Clear();
+            for (int i = 0; i < BuilderRadiusPresets.Length; i++)
+            {
+                float rad = BuilderRadiusPresets[i];
+                var btn = MakeButton($"{rad:F0}m", BtnNormal, () => OnSetBuilderRadius(rad), fontSize: 13);
+                RadiusButtons.Add(btn);
+                radiusRow.Add(btn);
+            }
+            _panel.Add(radiusRow);
 
-            // 8. Footer (40px)
-            var footer = MakeRow(40f, 10f);
+            // 8. Squad Quick Commands (18px + 38px)
+            _panel.Add(MakeSectionLabel("ALL SOLDIERS QUICK COMMANDS"));
+            var quickRow = MakeRow(38f, 8f);
+            quickRow.Add(MakeButton("All Soldiers Accompany", BtnAccent, () => OnAllSoldiersOrder(SquadOrder.Accompany), fontSize: 13));
+            quickRow.Add(MakeButton("All Soldiers to Base", BtnAccent, () => OnAllSoldiersOrder(SquadOrder.StayAtBase), fontSize: 13));
+            quickRow.Add(MakeButton("Update Base Here", BtnAccent, OnSetBaseHere, fontSize: 13));
+            _panel.Add(quickRow);
+
+            // 9. Footer (38px)
+            var footer = MakeRow(38f, 10f);
             _dismissButton = MakeButton("Dismiss Selected", BtnDanger, OnDismissClicked, fontSize: 13);
             footer.Add(_dismissButton);
             footer.Add(MakeButton($"Close [{SquadConfig.GetCommandKeyCode()} / Esc]", BgSection, ClosePanel, fontSize: 13));
@@ -389,7 +531,7 @@ public static class SquadCommandUi
         catch (Exception e)
         {
             RLog.Error("[CombatSquad] EnsurePanelBuilt failed: " + e);
-            try { SUIBuilder.RemovePanel(PanelId); } catch { }
+            try { SUIBuilder.RemovePanel(MainPanelId); } catch { }
             _panelBuilt = false;
             _panel = null;
         }
@@ -472,7 +614,7 @@ public static class SquadCommandUi
                 bool isSel = r.UniqueId == _selectedUniqueId;
                 if (isSel) selected = r;
 
-                string tag = r.IsPendingRescue ? "INJ" : SquadRoleInfo.Get(r.Role).ShortTag;
+                string tag = r.IsPendingRescue ? "INJ" : SquadRoleInfo.ShortTag(r.Role);
                 SetButtonLabelAndColor(btn, $"{r.Callsign} [{tag}]", isSel ? BtnActive : BtnNormal);
                 btn.Root.SetActive(true);
             }
@@ -491,40 +633,49 @@ public static class SquadCommandUi
 
         if (_selectedStatusLabel?.TextObject != null && _roleHintLabel?.TextObject != null)
         {
+            string baseInfo = BaseAnchorTracker.HasBase ? "Last Slept Base: Set" : "Base: Not slept yet";
             if (selected == null)
             {
-                _selectedStatusLabel.TextObject.text = "No soldiers recruited yet.";
-                _roleHintLabel.TextObject.text = "Throw a lit Flare (Left Click) to call in a soldier, then help them up with E.";
+                _selectedStatusLabel.TextObject.text = $"No squad members yet  |  {baseInfo}";
+                _roleHintLabel.TextObject.text = "Explore abandoned camps & village outskirts, then press [E] on injured survivors.";
             }
             else if (selected.IsPendingRescue)
             {
-                _selectedStatusLabel.TextObject.text = $"{selected.Callsign}  |  Status: Injured (Awaiting Rescue)";
-                _roleHintLabel.TextObject.text = "Walk up to this soldier and hold E to help them up before assigning a role.";
+                _selectedStatusLabel.TextObject.text = $"{selected.Callsign}  |  Status: Injured at Camp  |  {baseInfo}";
+                _roleHintLabel.TextObject.text = "Walk up to this survivor and hold [E] to rescue & recruit them.";
+            }
+            else if (selected.Role == SquadRole.Builder)
+            {
+                _selectedStatusLabel.TextObject.text = $"{selected.Callsign}  |  Role: Builder  |  Radius: {SquadConfig.GetBuilderBaseRadius():F0}m  |  {baseInfo}";
+                _roleHintLabel.TextObject.text = SquadRoleInfo.RoleDescription(SquadRole.Builder);
             }
             else
             {
                 _selectedStatusLabel.TextObject.text =
-                    $"{selected.Callsign}  |  Role: {SquadRoleInfo.DisplayName(selected.Role)}  |  Order: {SquadRoleInfo.OrderDisplayName(selected.Order)}  |  Weapon: {SquadRoleInfo.WeaponDisplayName(selected.Weapon)}";
-                _roleHintLabel.TextObject.text = SquadRoleInfo.RoleDescription(selected.Role);
+                    $"{selected.Callsign}  |  Soldier ({SquadRoleInfo.OrderDisplayName(selected.Order)})  |  {SquadRoleInfo.WeaponDisplayName(selected.Weapon)}  |  {baseInfo}";
+                _roleHintLabel.TextObject.text = SquadRoleInfo.RoleDescription(SquadRole.Soldier);
             }
         }
 
-        for (int i = 0; i < AllRoles.Length; i++)
-        {
-            bool active = selected != null && selected.Role == AllRoles[i];
-            SetButtonColor(RoleButtons[i], active ? BtnActive : BtnNormal);
-        }
+        SetButtonColor(_builderRoleBtn, selected != null && selected.Role == SquadRole.Builder ? BtnActive : BtnNormal);
+        SetButtonColor(_soldierRoleBtn, selected != null && selected.Role == SquadRole.Soldier ? BtnActive : BtnNormal);
 
-        for (int i = 0; i < AllOrders.Length; i++)
-        {
-            bool active = selected != null && selected.Order == AllOrders[i];
-            SetButtonColor(OrderButtons[i], active ? BtnActive : BtnNormal);
-        }
+        bool isSoldier = selected != null && selected.Role == SquadRole.Soldier;
+        SetButtonColor(_accompanyBtn, isSoldier && selected.Order == SquadOrder.Accompany ? BtnActive : BtnNormal);
+        SetButtonColor(_stayBaseBtn, (selected != null && selected.Role == SquadRole.Builder) || (isSoldier && selected.Order == SquadOrder.StayAtBase) ? BtnActive : BtnNormal);
 
+        var activeWeapon = selected != null ? SquadRoleInfo.ResolveWeaponStyle(selected.Weapon, selected.Role) : WeaponStyle.Rifle;
         for (int i = 0; i < AllWeapons.Length; i++)
         {
-            bool active = selected != null && selected.Weapon == AllWeapons[i];
+            bool active = isSoldier && activeWeapon == AllWeapons[i];
             SetButtonColor(WeaponButtons[i], active ? BtnActive : BtnNormal);
+        }
+
+        float currentRadius = SquadConfig.GetBuilderBaseRadius();
+        for (int i = 0; i < BuilderRadiusPresets.Length && i < RadiusButtons.Count; i++)
+        {
+            bool active = Mathf.Abs(currentRadius - BuilderRadiusPresets[i]) < 5f;
+            SetButtonColor(RadiusButtons[i], active ? BtnActive : BtnNormal);
         }
 
         if (_dismissButton != null)
@@ -543,7 +694,6 @@ public static class SquadCommandUi
 
         _selectedUniqueId = records[slotIndex].UniqueId;
         _dismissArmed = false;
-        RLog.Msg($"[CombatSquad] UI: Selected {records[slotIndex].Callsign} (UID={_selectedUniqueId})");
         RefreshPanelUi();
     }
 
@@ -551,7 +701,6 @@ public static class SquadCommandUi
     {
         if (_selectedUniqueId == 0) return;
         _dismissArmed = false;
-        RLog.Msg($"[CombatSquad] UI: Assign Role -> {role} for UID={_selectedUniqueId}");
         Vector3 pos = LocalPlayer.Transform != null ? LocalPlayer.Transform.position : Vector3.zero;
         SquadNet.Event.RequestSetRole(_selectedUniqueId, role, pos);
         RefreshPanelUi();
@@ -561,7 +710,6 @@ public static class SquadCommandUi
     {
         if (_selectedUniqueId == 0) return;
         _dismissArmed = false;
-        RLog.Msg($"[CombatSquad] UI: Set Order -> {order} for UID={_selectedUniqueId}");
         Vector3 pos = LocalPlayer.Transform != null ? LocalPlayer.Transform.position : Vector3.zero;
         SquadNet.Event.RequestSetOrder(_selectedUniqueId, order, pos);
         RefreshPanelUi();
@@ -571,17 +719,30 @@ public static class SquadCommandUi
     {
         if (_selectedUniqueId == 0) return;
         _dismissArmed = false;
-        RLog.Msg($"[CombatSquad] UI: Set Weapon -> {weapon} for UID={_selectedUniqueId}");
         SquadNet.Event.RequestSetWeapon(_selectedUniqueId, weapon);
         RefreshPanelUi();
     }
 
-    private static void OnSquadOrder(SquadOrder order, bool rallyNow)
+    private static void OnSetBaseHere()
     {
         _dismissArmed = false;
-        RLog.Msg($"[CombatSquad] UI: Squad-Wide -> {order} (rally={rallyNow})");
         Vector3 pos = LocalPlayer.Transform != null ? LocalPlayer.Transform.position : Vector3.zero;
-        SquadNet.Event.RequestSquadOrder(order, pos, rallyNow);
+        SquadNet.Event.RequestSetSquadBase(pos);
+        RefreshPanelUi();
+    }
+
+    private static void OnAllSoldiersOrder(SquadOrder order)
+    {
+        _dismissArmed = false;
+        Vector3 pos = LocalPlayer.Transform != null ? LocalPlayer.Transform.position : Vector3.zero;
+        SquadNet.Event.RequestSetAllSoldiersOrder(order, pos);
+        RefreshPanelUi();
+    }
+
+    private static void OnSetBuilderRadius(float meters)
+    {
+        _dismissArmed = false;
+        SquadNet.Event.RequestSetBuilderRadius(meters);
         RefreshPanelUi();
     }
 
@@ -598,7 +759,6 @@ public static class SquadCommandUi
         _dismissArmed = false;
         int targetId = _selectedUniqueId;
         _selectedUniqueId = 0;
-        RLog.Msg($"[CombatSquad] UI: Dismiss UID={targetId}");
         SquadNet.Event.RequestDismiss(targetId);
         RefreshPanelUi();
     }
@@ -622,13 +782,12 @@ public static class SquadCommandUi
 
     private static string ShortWeaponLabel(WeaponStyle style) => style switch
     {
-        WeaponStyle.RoleDefault => "Default",
         WeaponStyle.Rifle => "Rifle",
         WeaponStyle.Shotgun => "Shotgun",
         WeaponStyle.Pistol => "Pistol",
         WeaponStyle.Crossbow => "Crossbow",
         WeaponStyle.TacticalBow => "Bow",
-        _ => "Default"
+        _ => "Rifle"
     };
 
     private static bool HasRecord(int uid, List<CompanionRecord> records)

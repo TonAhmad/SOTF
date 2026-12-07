@@ -21,6 +21,8 @@ public static class CombatModule
 
     public static VailActor AcquireTarget(CompanionMember member, Vector3 scanOrigin, float maxRange, bool includeAnimals)
     {
+        if (member.Record.Role == SquadRole.Builder) return null;
+
         var self = member.LiveActor;
         if (self == null || self.IsDead()) return null;
 
@@ -97,7 +99,6 @@ public static class CombatModule
         var anim = actor._animator;
         if (anim != null)
         {
-            // Never trigger Robby's melee kick animation during ranged combat
             anim.SetBool("Attack", false);
         }
 
@@ -112,7 +113,6 @@ public static class CombatModule
         Vector3 aimPoint = targetPos + Vector3.up * 1.15f;
         bool hasLos = HasClearLineOfSight(actor, target, muzzlePos, aimPoint);
 
-        // If base-anchored and the target is outside base without clear LOS, drop pursuit and hold inside base
         if (member.IsBaseAnchored)
         {
             Vector3 anchor = member.AnchorOrCurrentPos(selfPos);
@@ -123,7 +123,6 @@ public static class CombatModule
             }
         }
 
-        // Reposition via A* NavMesh only if out of range or LOS is blocked (and within base leash if anchored)
         if (!hasLos || dist > spec.MaxRange)
         {
             member.AimPoseUntil = 0f;
@@ -145,7 +144,6 @@ public static class CombatModule
             return;
         }
 
-        // Calm, cooldown-gated kiting if an enemy rushes straight into melee range
         if (dist < spec.MinRange)
         {
             if (Time.time >= member.NextKiteTime)
@@ -174,18 +172,22 @@ public static class CombatModule
             }
         }
 
-        // Hold firing stance facing the target
+        member.LocomotionState = SoldierLocomotionState.EngagingRanged;
+        member.TargetAnimSpeed = 0f;
+        member.PushDoorUntil = 0f;
+        member.AimPoseUntil = Time.time + 0.6f;
+
         if (anim != null)
         {
-            anim.SetFloat("Speed", 0f);
             anim.SetBool("PushDoor", false);
             anim.SetBool("PointAtEnemies", true);
         }
-        member.AimPoseUntil = Time.time + 0.6f;
 
         if (flatNorm.sqrMagnitude > 0.01f)
         {
-            actor._goalRotation = Quaternion.LookRotation(flatNorm);
+            member.DesiredRotation = Quaternion.LookRotation(flatNorm);
+            member.HasDesiredRotation = true;
+            actor._goalRotation = member.DesiredRotation;
         }
 
         TryFireShot(member, actor, target, spec, muzzlePos, aimPoint, dist, flatNorm);
@@ -226,7 +228,8 @@ public static class CombatModule
         float dist = delta.magnitude;
         if (dist <= 1.2f) return true;
 
-        var hits = Physics.RaycastAll(muzzlePos, delta / dist, dist - 0.35f, ~0, QueryTriggerInteraction.Ignore);
+        int queryMask = ~NavigationModule.GetExcludedObstacleLayerMask();
+        var hits = Physics.RaycastAll(muzzlePos, delta / dist, dist - 0.35f, queryMask, QueryTriggerInteraction.Ignore);
         if (hits == null || hits.Length == 0) return true;
 
         var selfPtr = self.Pointer;
@@ -236,6 +239,7 @@ public static class CombatModule
         {
             var col = hits[i].collider;
             if (col == null || col.isTrigger) continue;
+            if (NavigationModule.IsPlayerCollider(col)) continue;
 
             var hitActor = col.GetComponentInParent<VailActor>();
             if (hitActor != null)
@@ -251,13 +255,21 @@ public static class CombatModule
         return true;
     }
 
-    public static bool SteerToward(CompanionMember member, Vector3 targetPos, float stopDist, bool run, float dt) =>
-        NavigationModule.NavigateToward(member, targetPos, stopDist, run, dt);
-
     public static bool TickDownedRecovery(CompanionMember member, float dt)
     {
         var actor = member.LiveActor;
         if (actor == null || member.Record.IsPendingRescue) return false;
+
+        if (member.IsInvulnerableBuilder)
+        {
+            if (actor.IsDying() ||
+                actor.GetHealth() < actor.GetMaxHealth() ||
+                (member.RobbyComponent != null && member.RobbyComponent._injuredState != Robby.InjuredState.None))
+            {
+                ReviveSoldier(member);
+            }
+            return false;
+        }
 
         bool isDown = actor.IsDying() ||
                       (member.RobbyComponent != null && member.RobbyComponent._injuredState == Robby.InjuredState.Injured);
@@ -269,12 +281,16 @@ public static class CombatModule
         }
 
         member.SetModControlled(true);
+        member.TargetAnimSpeed = 0f;
+        member.CurrentAnimSpeed = 0f;
+        member.LocomotionState = SoldierLocomotionState.IdleAtPost;
         var anim = actor._animator;
         if (anim != null)
         {
             anim.SetBool("Attack", false);
             anim.SetBool("PointAtEnemies", false);
             anim.SetFloat("Speed", 0f);
+            anim.SetFloat("Direction", 0f);
         }
 
         member.DownedTimer += dt;
@@ -291,7 +307,7 @@ public static class CombatModule
         var actor = member.LiveActor;
         if (actor == null || actor.IsDead()) return;
 
-        float healAmt = System.Math.Max(30f, actor.GetMaxHealth() * 0.6f);
+        float healAmt = System.Math.Max(50f, actor.GetMaxHealth());
         actor.DamageActor(-healAmt, true);
         actor.SetCurrentState(Sons.Ai.Vail.State.World, false);
 

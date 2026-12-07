@@ -1,6 +1,8 @@
 using Bolt;
+using CombatSquad.Config;
 using CombatSquad.Core;
 using CombatSquad.Data;
+using CombatSquad.UI;
 using RedLoader;
 using RedLoader.Utils;
 using Sons.Items.Core;
@@ -17,16 +19,19 @@ public class SquadNet : Packets.NetEvent
     public enum Kind : byte
     {
         Hello = 1,
-        RequestRecruit = 2,
-        SquadSync = 3,
-        Feedback = 4,
-        SetRole = 5,
-        SetOrder = 6,
-        SquadCommand = 7,
+        SquadSync = 2,
+        Feedback = 3,
+        OpenRecruitChoice = 4,
+        SubmitRecruitChoice = 5,
+        SetRole = 6,
+        SetOrder = 7,
         SetWeapon = 8,
-        DismissMember = 9,
-        ShotFx = 10,
-        HandItemSync = 11
+        SetSquadBase = 9,
+        SetAllSoldiersOrder = 10,
+        DismissMember = 11,
+        ShotFx = 12,
+        HandItemSync = 13,
+        SetBuilderRadius = 14
     }
 
     public static readonly SquadNet Event = new();
@@ -48,17 +53,21 @@ public class SquadNet : Packets.NetEvent
         Send(p);
     }
 
-    public void RequestRecruit(Vector3 origin)
+    public void RequestRecruitChoice(int uniqueId, SquadRole role, SquadOrder order, bool deployToBase, Vector3 fallbackPos)
     {
         if (!BoltNetwork.isClient)
         {
-            SquadManager.HandleRecruitRequest(origin, Me, instant: false, bypassCooldown: false);
+            SquadManager.ApplyRecruitChoice(uniqueId, role, order, deployToBase, fallbackPos, Me);
             return;
         }
 
-        var p = NewPacket(13, GlobalTargets.OnlyServer);
-        p.Packet.WriteByte((byte)Kind.RequestRecruit);
-        WriteVec3(p.Packet, origin);
+        var p = NewPacket(20, GlobalTargets.OnlyServer);
+        p.Packet.WriteByte((byte)Kind.SubmitRecruitChoice);
+        p.Packet.WriteInt(uniqueId);
+        p.Packet.WriteByte((byte)role);
+        p.Packet.WriteByte((byte)order);
+        p.Packet.WriteBool(deployToBase);
+        WriteVec3(p.Packet, fallbackPos);
         Send(p);
     }
 
@@ -94,22 +103,6 @@ public class SquadNet : Packets.NetEvent
         Send(p);
     }
 
-    public void RequestSquadOrder(SquadOrder order, Vector3 leaderPos, bool rallyNow)
-    {
-        if (!BoltNetwork.isClient)
-        {
-            SquadManager.ExecuteSquadOrder(order, leaderPos, rallyNow, Me);
-            return;
-        }
-
-        var p = NewPacket(15, GlobalTargets.OnlyServer);
-        p.Packet.WriteByte((byte)Kind.SquadCommand);
-        p.Packet.WriteByte((byte)order);
-        p.Packet.WriteBool(rallyNow);
-        WriteVec3(p.Packet, leaderPos);
-        Send(p);
-    }
-
     public void RequestSetWeapon(int uniqueId, WeaponStyle weapon)
     {
         if (!BoltNetwork.isClient)
@@ -125,6 +118,49 @@ public class SquadNet : Packets.NetEvent
         Send(p);
     }
 
+    public void RequestSetSquadBase(Vector3 pos)
+    {
+        if (!BoltNetwork.isClient)
+        {
+            SquadManager.SetSquadBasePosition(pos, Me);
+            return;
+        }
+
+        var p = NewPacket(13, GlobalTargets.OnlyServer);
+        p.Packet.WriteByte((byte)Kind.SetSquadBase);
+        WriteVec3(p.Packet, pos);
+        Send(p);
+    }
+
+    public void RequestSetAllSoldiersOrder(SquadOrder order, Vector3 leaderPos)
+    {
+        if (!BoltNetwork.isClient)
+        {
+            SquadManager.SetAllSoldiersOrder(order, leaderPos, Me);
+            return;
+        }
+
+        var p = NewPacket(14, GlobalTargets.OnlyServer);
+        p.Packet.WriteByte((byte)Kind.SetAllSoldiersOrder);
+        p.Packet.WriteByte((byte)order);
+        WriteVec3(p.Packet, leaderPos);
+        Send(p);
+    }
+
+    public void RequestSetBuilderRadius(float meters)
+    {
+        if (!BoltNetwork.isClient)
+        {
+            SquadManager.SetBuilderRadius(meters, Me);
+            return;
+        }
+
+        var p = NewPacket(5, GlobalTargets.OnlyServer);
+        p.Packet.WriteByte((byte)Kind.SetBuilderRadius);
+        p.Packet.WriteFloat(meters);
+        Send(p);
+    }
+
     public void RequestDismiss(int uniqueId)
     {
         if (!BoltNetwork.isClient)
@@ -136,6 +172,25 @@ public class SquadNet : Packets.NetEvent
         var p = NewPacket(5, GlobalTargets.OnlyServer);
         p.Packet.WriteByte((byte)Kind.DismissMember);
         p.Packet.WriteInt(uniqueId);
+        Send(p);
+    }
+
+    public void SendOpenRecruitChoice(ulong targetPlayerId, int uniqueId, string callsign)
+    {
+        if (!BoltNetwork.isRunning || (!BoltNetwork.isClient && (targetPlayerId == 0 || targetPlayerId == Me)))
+        {
+            SquadCommandUi.OpenRecruitChoicePopup(uniqueId, callsign);
+            return;
+        }
+
+        if (!BoltNetwork.isServer) return;
+        var conn = ConnectionOf(targetPlayerId);
+        if (conn == null) return;
+
+        var p = NewPacket(48, conn);
+        p.Packet.WriteByte((byte)Kind.OpenRecruitChoice);
+        p.Packet.WriteInt(uniqueId);
+        p.Packet.WriteString(callsign ?? string.Empty);
         Send(p);
     }
 
@@ -167,9 +222,12 @@ public class SquadNet : Packets.NetEvent
         if (!BoltNetwork.isServer) return;
 
         int count = records.Count;
-        int size = 5 + count * 76;
+        int size = 22 + count * 84;
         var p = NewPacket(size, GlobalTargets.Others);
         p.Packet.WriteByte((byte)Kind.SquadSync);
+        p.Packet.WriteBool(BaseAnchorTracker.HasBase);
+        WriteVec3(p.Packet, BaseAnchorTracker.BasePosition);
+        p.Packet.WriteFloat(SquadConfig.GetBuilderBaseRadius());
         p.Packet.WriteInt(count);
         for (int i = 0; i < count; i++)
         {
@@ -181,6 +239,7 @@ public class SquadNet : Packets.NetEvent
             p.Packet.WriteByte((byte)r.Role);
             p.Packet.WriteByte((byte)r.Order);
             p.Packet.WriteByte((byte)r.Weapon);
+            p.Packet.WriteBool(r.HasAnchor);
             p.Packet.WriteBool(r.IsPendingRescue);
             p.Packet.WriteBool(r.IsPlayerModel);
         }
@@ -209,6 +268,21 @@ public class SquadNet : Packets.NetEvent
         Send(p);
     }
 
+    public static void BroadcastGlobalMessage(string message)
+    {
+        if (string.IsNullOrEmpty(message)) return;
+        ShowLocalHudMessage(message);
+
+        if (BoltNetwork.isServer)
+        {
+            int payloadSize = 4 + System.Math.Max(message.Length * 3, 64);
+            var p = Event.NewPacket(payloadSize, GlobalTargets.Others);
+            p.Packet.WriteByte((byte)Kind.Feedback);
+            p.Packet.WriteString(message);
+            Event.Send(p);
+        }
+    }
+
     public override void Read(UdpPacket packet, BoltConnection from)
     {
         var kind = (Kind)packet.ReadByte();
@@ -218,11 +292,15 @@ public class SquadNet : Packets.NetEvent
                 SquadManager.BroadcastCurrentSquad();
                 break;
 
-            case Kind.RequestRecruit when BoltNetwork.isServer:
+            case Kind.SubmitRecruitChoice when BoltNetwork.isServer:
             {
-                var origin = ReadVec3(packet);
-                if (!IsFinite(origin)) return;
-                SquadManager.HandleRecruitRequest(origin, PlayerOf(from), instant: false, bypassCooldown: false);
+                int uid = packet.ReadInt();
+                var role = (SquadRole)packet.ReadByte();
+                var order = (SquadOrder)packet.ReadByte();
+                bool deploy = packet.ReadBool();
+                var fallback = ReadVec3(packet);
+                if (!IsFinite(fallback)) return;
+                SquadManager.ApplyRecruitChoice(uid, role, order, deploy, fallback, PlayerOf(from));
                 break;
             }
 
@@ -246,21 +324,28 @@ public class SquadNet : Packets.NetEvent
                 break;
             }
 
-            case Kind.SquadCommand when BoltNetwork.isServer:
-            {
-                var order = (SquadOrder)packet.ReadByte();
-                bool rally = packet.ReadBool();
-                var pos = ReadVec3(packet);
-                if (!IsFinite(pos)) return;
-                SquadManager.ExecuteSquadOrder(order, pos, rally, PlayerOf(from));
-                break;
-            }
-
             case Kind.SetWeapon when BoltNetwork.isServer:
             {
                 int uid = packet.ReadInt();
                 var weapon = (WeaponStyle)packet.ReadByte();
                 SquadManager.SetMemberWeapon(uid, weapon, PlayerOf(from));
+                break;
+            }
+
+            case Kind.SetSquadBase when BoltNetwork.isServer:
+            {
+                var pos = ReadVec3(packet);
+                if (!IsFinite(pos)) return;
+                SquadManager.SetSquadBasePosition(pos, PlayerOf(from));
+                break;
+            }
+
+            case Kind.SetAllSoldiersOrder when BoltNetwork.isServer:
+            {
+                var order = (SquadOrder)packet.ReadByte();
+                var pos = ReadVec3(packet);
+                if (!IsFinite(pos)) return;
+                SquadManager.SetAllSoldiersOrder(order, pos, PlayerOf(from));
                 break;
             }
 
@@ -271,8 +356,37 @@ public class SquadNet : Packets.NetEvent
                 break;
             }
 
+            case Kind.SetBuilderRadius when BoltNetwork.isServer:
+            {
+                float radius = packet.ReadFloat();
+                if (float.IsNaN(radius) || float.IsInfinity(radius)) return;
+                SquadManager.SetBuilderRadius(radius, PlayerOf(from));
+                break;
+            }
+
+            case Kind.OpenRecruitChoice when BoltNetwork.isClient:
+            {
+                int uid = packet.ReadInt();
+                string callsign = packet.ReadString();
+                SquadCommandUi.OpenRecruitChoicePopup(uid, callsign);
+                break;
+            }
+
             case Kind.SquadSync when BoltNetwork.isClient:
             {
+                bool hasBase = packet.ReadBool();
+                var basePos = ReadVec3(packet);
+                if (IsFinite(basePos))
+                {
+                    BaseAnchorTracker.ApplyClientSync(hasBase, basePos);
+                }
+
+                float radius = packet.ReadFloat();
+                if (!float.IsNaN(radius) && !float.IsInfinity(radius))
+                {
+                    SquadConfig.SetBuilderBaseRadius(radius);
+                }
+
                 int count = packet.ReadInt();
                 var records = new List<CompanionRecord>(System.Math.Max(0, count));
                 for (int i = 0; i < count; i++)
@@ -286,6 +400,7 @@ public class SquadNet : Packets.NetEvent
                         Role = (SquadRole)packet.ReadByte(),
                         Order = (SquadOrder)packet.ReadByte(),
                         Weapon = (WeaponStyle)packet.ReadByte(),
+                        HasAnchor = packet.ReadBool(),
                         IsPendingRescue = packet.ReadBool(),
                         IsPlayerModel = packet.ReadBool()
                     });
@@ -335,8 +450,8 @@ public class SquadNet : Packets.NetEvent
         {
             if (HudGui._instance != null)
             {
-                var flareData = ItemDatabaseManager.ItemById(ItemTools.Identifiers.Flare)?._uiData;
-                HudGui._instance.DisplayGeneralMessage(message, 4f, flareData);
+                var iconData = ItemDatabaseManager.ItemById(ItemTools.Identifiers.RepairTool)?._uiData;
+                HudGui._instance.DisplayGeneralMessage(message, 4.5f, iconData);
             }
         }
         catch (Exception e)

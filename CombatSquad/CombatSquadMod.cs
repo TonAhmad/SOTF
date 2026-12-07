@@ -14,11 +14,11 @@ namespace CombatSquad;
 
 public class CombatSquadMod : SonsMod, ICustomSaveable<SquadSaveData>, IOnBeforeLoadSaveReceiver
 {
-    private const float FastTickInterval = 0.05f;
+    private const float AiTickInterval = 0.20f;
     private const float SlowTickInterval = 0.50f;
 
     private static readonly HashSet<string> LoggedErrors = new();
-    private static float _nextFastTickTime;
+    private static float _nextAiTickTime;
     private static float _nextSlowTickTime;
 
     private bool _setup;
@@ -56,6 +56,7 @@ public class CombatSquadMod : SonsMod, ICustomSaveable<SquadSaveData>, IOnBefore
     {
         Setup();
         WorldCache.ScheduleInitialScan();
+        CampRecruitmentManager.ScheduleCampScan();
         if (BoltNetwork.isClient)
         {
             SquadNet.Event.SendHello();
@@ -78,6 +79,8 @@ public class CombatSquadMod : SonsMod, ICustomSaveable<SquadSaveData>, IOnBefore
                 SquadCommandUi.Reset();
                 SquadManager.Reset();
                 WorldCache.Reset();
+                BaseAnchorTracker.Reset();
+                CampRecruitmentManager.Reset();
                 ProjectileFx.Reset();
                 DoorController.Reset();
             }
@@ -90,13 +93,14 @@ public class CombatSquadMod : SonsMod, ICustomSaveable<SquadSaveData>, IOnBefore
         {
             SquadCommandUi.Tick();
             ProjectileFx.Tick(Time.deltaTime);
+            SquadManager.LocomotionTick(Time.deltaTime);
 
             float now = Time.time;
-            if (now >= _nextFastTickTime)
+            if (now >= _nextAiTickTime)
             {
-                float dt = _nextFastTickTime <= 0f ? FastTickInterval : System.Math.Min(0.2f, now - (_nextFastTickTime - FastTickInterval));
-                _nextFastTickTime = now + FastTickInterval;
-                SquadManager.FastTick(dt);
+                float dt = _nextAiTickTime <= 0f ? AiTickInterval : System.Math.Min(0.35f, now - (_nextAiTickTime - AiTickInterval));
+                _nextAiTickTime = now + AiTickInterval;
+                SquadManager.AiDecisionTick(dt);
             }
 
             if (now >= _nextSlowTickTime)
@@ -148,6 +152,25 @@ public class CombatSquadMod : SonsMod, ICustomSaveable<SquadSaveData>, IOnBefore
             return;
         }
 
+        if (sub == "camps")
+        {
+            RLog.Msg("[CombatSquad] " + CampRecruitmentManager.GetCampSummary());
+            return;
+        }
+
+        if (sub == "debug")
+        {
+            SquadManager.StartDebugTelemetry(parts.Length >= 2 ? parts[1] : "all");
+            return;
+        }
+
+        if (sub == "blueprints")
+        {
+            var refPos = BaseAnchorTracker.GetBaseOrFallback(LocalPlayer.Transform != null ? LocalPlayer.Transform.position : Vector3.zero);
+            RLog.Msg("[CombatSquad] " + WorldCache.GetBlueprintsDebugSummary(refPos));
+            return;
+        }
+
         if (sub == "help")
         {
             PrintUsage();
@@ -156,7 +179,7 @@ public class CombatSquadMod : SonsMod, ICustomSaveable<SquadSaveData>, IOnBefore
 
         if (BoltNetwork.isClient)
         {
-            RLog.Msg("[CombatSquad] Use the Tactipad command key (" + SquadConfig.GetCommandKeyCode() + ") on clients.");
+            RLog.Msg("[CombatSquad] Use the Command Panel key (" + SquadConfig.GetCommandKeyCode() + ") on clients.");
             return;
         }
 
@@ -176,7 +199,7 @@ public class CombatSquadMod : SonsMod, ICustomSaveable<SquadSaveData>, IOnBefore
                 {
                     role = directRole;
                 }
-                SquadManager.HandleRecruitRequest(origin, SquadNet.Me, instant: instant, bypassCooldown: true, initialRole: role);
+                SquadManager.HandleRecruitRequest(origin, SquadNet.Me, instant: instant, initialRole: role);
                 break;
             }
 
@@ -184,7 +207,7 @@ public class CombatSquadMod : SonsMod, ICustomSaveable<SquadSaveData>, IOnBefore
             {
                 if (!Enum.TryParse<SquadRole>(parts[2], true, out var role))
                 {
-                    RLog.Msg("[CombatSquad] Roles: soldier, guard, hunter, builder, cook, gatherer, medic");
+                    RLog.Msg("[CombatSquad] Roles: soldier, builder");
                     return;
                 }
 
@@ -201,22 +224,22 @@ public class CombatSquadMod : SonsMod, ICustomSaveable<SquadSaveData>, IOnBefore
                 }
                 else
                 {
-                    RLog.Msg($"[CombatSquad] Soldier '{parts[1]}' not found.");
+                    RLog.Msg($"[CombatSquad] Member '{parts[1]}' not found.");
                 }
                 break;
             }
 
-            case "order" when parts.Length >= 3:
+            case "mode" or "order" when parts.Length >= 3:
             {
                 if (!TryParseOrder(parts[2], out var order))
                 {
-                    RLog.Msg("[CombatSquad] Orders: auto, follow, guard, attack, passive");
+                    RLog.Msg("[CombatSquad] Modes: accompany, base");
                     return;
                 }
 
                 if (parts[1].Equals("all", StringComparison.OrdinalIgnoreCase))
                 {
-                    SquadManager.ExecuteSquadOrder(order, origin, rallyNow: false, SquadNet.Me);
+                    SquadManager.SetAllSoldiersOrder(order, origin, SquadNet.Me);
                 }
                 else if (SquadManager.FindByCallsign(parts[1]) is { } member)
                 {
@@ -224,7 +247,7 @@ public class CombatSquadMod : SonsMod, ICustomSaveable<SquadSaveData>, IOnBefore
                 }
                 else
                 {
-                    RLog.Msg($"[CombatSquad] Soldier '{parts[1]}' not found.");
+                    RLog.Msg($"[CombatSquad] Member '{parts[1]}' not found.");
                 }
                 break;
             }
@@ -233,7 +256,7 @@ public class CombatSquadMod : SonsMod, ICustomSaveable<SquadSaveData>, IOnBefore
             {
                 if (!TryParseWeapon(parts[2], out var weapon))
                 {
-                    RLog.Msg("[CombatSquad] Weapons: default, rifle, shotgun, pistol, crossbow, bow");
+                    RLog.Msg("[CombatSquad] Weapons: rifle, shotgun, pistol, crossbow, bow");
                     return;
                 }
 
@@ -250,13 +273,17 @@ public class CombatSquadMod : SonsMod, ICustomSaveable<SquadSaveData>, IOnBefore
                 }
                 else
                 {
-                    RLog.Msg($"[CombatSquad] Soldier '{parts[1]}' not found.");
+                    RLog.Msg($"[CombatSquad] Member '{parts[1]}' not found.");
                 }
                 break;
             }
 
-            case "rally":
-                SquadManager.ExecuteSquadOrder(SquadOrder.Follow, origin, rallyNow: true, SquadNet.Me);
+            case "setbase":
+                SquadManager.SetSquadBasePosition(origin, SquadNet.Me);
+                break;
+
+            case "radius" when parts.Length >= 2 && float.TryParse(parts[1], out float radMeters):
+                SquadManager.SetBuilderRadius(radMeters, SquadNet.Me);
                 break;
 
             case "dismiss":
@@ -264,7 +291,7 @@ public class CombatSquadMod : SonsMod, ICustomSaveable<SquadSaveData>, IOnBefore
                 if (parts.Length >= 2 && parts[1].Equals("all", StringComparison.OrdinalIgnoreCase))
                 {
                     int removed = SquadManager.Dismiss(origin, all: true);
-                    RLog.Msg($"[CombatSquad] Dismissed {removed} soldier(s).");
+                    RLog.Msg($"[CombatSquad] Dismissed {removed} member(s).");
                 }
                 else if (parts.Length >= 2 && SquadManager.FindByCallsign(parts[1]) is { } member)
                 {
@@ -273,7 +300,7 @@ public class CombatSquadMod : SonsMod, ICustomSaveable<SquadSaveData>, IOnBefore
                 else
                 {
                     int removed = SquadManager.Dismiss(origin, all: false);
-                    RLog.Msg($"[CombatSquad] Dismissed {removed} soldier.");
+                    RLog.Msg($"[CombatSquad] Dismissed {removed} member.");
                 }
                 break;
             }
@@ -288,14 +315,13 @@ public class CombatSquadMod : SonsMod, ICustomSaveable<SquadSaveData>, IOnBefore
     {
         switch (raw.Trim().ToLowerInvariant())
         {
-            case "auto": order = SquadOrder.Auto; return true;
-            case "follow": order = SquadOrder.Follow; return true;
-            case "guard":
-            case "guardhere":
-            case "hold": order = SquadOrder.GuardHere; return true;
-            case "attack": order = SquadOrder.Attack; return true;
-            case "passive": order = SquadOrder.Passive; return true;
-            default: order = SquadOrder.Auto; return false;
+            case "accompany":
+            case "follow": order = SquadOrder.Accompany; return true;
+            case "base":
+            case "stay":
+            case "stayatbase":
+            case "guard": order = SquadOrder.StayAtBase; return true;
+            default: order = SquadOrder.Accompany; return false;
         }
     }
 
@@ -318,6 +344,6 @@ public class CombatSquadMod : SonsMod, ICustomSaveable<SquadSaveData>, IOnBefore
 
     private static void PrintUsage()
     {
-        RLog.Msg("[CombatSquad] Usage: squad status | recruit [instant] [role] | role <callsign|all> <role> | order <callsign|all> <order> | weapon <callsign|all> <weapon> | rally | dismiss [callsign|all] | inspect");
+        RLog.Msg("[CombatSquad] Usage: squad status | camps | blueprints | recruit [instant] [soldier|builder] | role <callsign|all> <soldier|builder> | mode <callsign|all> <accompany|base> | weapon <callsign|all> <weapon> | radius <15-150> | setbase | dismiss [callsign|all] | debug [callsign|all] | inspect");
     }
 }

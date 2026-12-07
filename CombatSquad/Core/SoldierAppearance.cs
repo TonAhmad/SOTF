@@ -18,7 +18,7 @@ public static class SoldierAppearance
 {
     private const string WeaponChildName = "CombatSquad_Weapon";
 
-    public static void ApplySoldierLoadout(VailActor actor, Robby robby, CompanionRecord rec)
+    public static void ApplySoldierLoadout(VailActor actor, Robby robby, CompanionRecord rec, int overrideHandItemId = 0)
     {
         if (actor == null || rec == null) return;
 
@@ -47,7 +47,18 @@ public static class SoldierAppearance
                 ApplyRobbyFallbackOutfit(actor, rec);
             }
 
-            AttachWeaponProp(actor, robby, rec.Weapon, rec.Role);
+            if (overrideHandItemId > 0)
+            {
+                AttachItemProp(actor, robby, overrideHandItemId);
+            }
+            else if (rec.Role == SquadRole.Builder)
+            {
+                AttachItemProp(actor, robby, ItemTools.Identifiers.RepairTool);
+            }
+            else
+            {
+                AttachWeaponProp(actor, robby, rec.Weapon, rec.Role);
+            }
         }
         catch (Exception e)
         {
@@ -203,15 +214,9 @@ public static class SoldierAppearance
         var variations = actor._actorVariations;
         if (variations == null || variations._outfits == null || variations._outfits.Count == 0) return;
 
-        int targetIdx = rec.Role switch
-        {
-            SquadRole.Soldier or SquadRole.Guard or SquadRole.Medic => 0,
-            SquadRole.Hunter => variations._outfits.Count > 3 ? 3 : 0,
-            SquadRole.Builder => variations._outfits.Count > 7 ? 7 : 0,
-            SquadRole.Cook => variations._outfits.Count > 4 ? 4 : 0,
-            SquadRole.Gatherer => variations._outfits.Count > 5 ? 5 : 0,
-            _ => System.Math.Abs(rec.OutfitIndex) % variations._outfits.Count
-        };
+        int targetIdx = rec.Role == SquadRole.Builder
+            ? (variations._outfits.Count > 7 ? 7 : 0)
+            : 0;
 
         actor.SetOutfitIndex(targetIdx);
     }
@@ -219,17 +224,9 @@ public static class SoldierAppearance
     private static Il2CppSystem.Collections.Generic.List<int> BuildClothingForRole(SquadRole role)
     {
         var list = new Il2CppSystem.Collections.Generic.List<int>();
-        int jacket = role switch
-        {
-            SquadRole.Soldier => ItemTools.Identifiers.TacticalJacket,
-            SquadRole.Guard => ItemTools.Identifiers.TacticalJacket,
-            SquadRole.Hunter => ItemTools.Identifiers.LeatherJacket,
-            SquadRole.Builder => ItemTools.Identifiers.OldJacket,
-            SquadRole.Cook => ItemTools.Identifiers.Hoodie,
-            SquadRole.Gatherer => ItemTools.Identifiers.PuffyJacket,
-            SquadRole.Medic => ItemTools.Identifiers.Wetsuit,
-            _ => ItemTools.Identifiers.TacticalJacket
-        };
+        int jacket = role == SquadRole.Builder
+            ? ItemTools.Identifiers.OldJacket
+            : ItemTools.Identifiers.TacticalJacket;
 
         list.Add(jacket);
         list.Add(ItemTools.Identifiers.TacticalPants);
@@ -239,40 +236,15 @@ public static class SoldierAppearance
 
     private static void GetArmourConfigForRole(SquadRole role, out int armourId, out int slots)
     {
-        switch (role)
+        if (role == SquadRole.Builder)
         {
-            case SquadRole.Guard:
-                armourId = ItemTools.Identifiers.TechArmour;
-                slots = 8;
-                break;
-            case SquadRole.Soldier:
-                armourId = ItemTools.Identifiers.TechArmour;
-                slots = 4;
-                break;
-            case SquadRole.Medic:
-                armourId = ItemTools.Identifiers.TechArmour;
-                slots = 4;
-                break;
-            case SquadRole.Hunter:
-                armourId = ItemTools.Identifiers.DeerHideArmour;
-                slots = 4;
-                break;
-            case SquadRole.Builder:
-                armourId = ItemTools.Identifiers.BoneArmour;
-                slots = 4;
-                break;
-            case SquadRole.Gatherer:
-                armourId = ItemTools.Identifiers.DeerHideArmour;
-                slots = 2;
-                break;
-            case SquadRole.Cook:
-                armourId = ItemTools.Identifiers.LeafArmour;
-                slots = 2;
-                break;
-            default:
-                armourId = ItemTools.Identifiers.TechArmour;
-                slots = 4;
-                break;
+            armourId = ItemTools.Identifiers.LeafArmour;
+            slots = 2;
+        }
+        else
+        {
+            armourId = ItemTools.Identifiers.TechArmour;
+            slots = 6;
         }
     }
 

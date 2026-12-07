@@ -4,9 +4,19 @@ using CombatSquad.Network;
 using Pathfinding;
 using Sons.Ai.Vail;
 using Sons.Gameplay;
+using SonsSdk;
 using UnityEngine;
 
 namespace CombatSquad.Core;
+
+public enum SoldierLocomotionState
+{
+    IdleAtPost,
+    WalkingToGoal,
+    JoggingToThreat,
+    EngagingRanged,
+    WorkingAtStation
+}
 
 public sealed class CompanionMember
 {
@@ -21,14 +31,24 @@ public sealed class CompanionMember
     public Robby RobbyComponent { get; private set; }
     public float MissingSince { get; set; } = -1f;
 
-    // Runtime AI / Combat / Navigation / Role state (host-only, not serialized)
+    // Runtime AI / Combat / Navigation state (host-only, not serialized)
     public bool IsModControlled { get; private set; }
     public IntPtr LastControlledPointer { get; private set; }
     public VailActor CombatTarget { get; set; }
     public float NextEnemyScanTime { get; set; }
     public float NextAttackTime { get; set; }
 
-    // A* NavMesh pathfinding & local avoidance
+    // Frame-rate locomotion & cached post state
+    public SoldierLocomotionState LocomotionState { get; set; } = SoldierLocomotionState.IdleAtPost;
+    public float TargetAnimSpeed { get; set; }
+    public float CurrentAnimSpeed { get; set; }
+    public Quaternion DesiredRotation { get; set; } = Quaternion.identity;
+    public bool HasDesiredRotation { get; set; }
+    public bool HasCachedPost { get; set; }
+    public Vector3 CachedPostAnchor { get; set; }
+    public Vector3 CachedPostSpot { get; set; }
+
+    // A* NavMesh pathfinding
     public ABPath PendingPath { get; set; }
     public List<Vector3> PathWaypoints { get; } = new();
     public int PathWaypointIndex { get; set; }
@@ -54,18 +74,28 @@ public sealed class CompanionMember
     public Vector3 KiteDestination { get; set; }
     public float KiteUntil { get; set; }
 
-    public bool IsBaseAnchored =>
-        Record.HasAnchor &&
-        Record.Order != SquadOrder.Follow &&
-        Record.Order != SquadOrder.Attack;
-
-    // Role specialty state
+    // Builder / recovery timers & multi-floor stair tracking
     public float RoleWorkTimer { get; set; }
-    public float RoleCooldownUntil { get; set; }
-    public int CarriedItemId { get; set; }
     public float DownedTimer { get; set; }
-    public bool HasWorkSubGoal { get; set; }
-    public Vector3 WorkSubGoal { get; set; }
+    public int ActiveBlueprintId { get; set; }
+    public int BlueprintFailStrikes { get; set; }
+    public int ActiveStairsId { get; set; }
+    public int StairPhase { get; set; }
+    public float StairStartedAt { get; set; }
+    public float StairCooldownUntil { get; set; }
+    public string LastBuilderLogKey { get; set; } = string.Empty;
+    public float BlueprintBestDist { get; set; } = float.MaxValue;
+    public float BlueprintLastProgressTime { get; set; }
+    public float NextBuilderWarpTime { get; set; }
+    public bool LoggedFirstBlueprintAdd { get; set; }
+
+    public bool IsBaseAnchored =>
+        Record.Role == SquadRole.Builder ||
+        Record.Order == SquadOrder.StayAtBase;
+
+    public bool IsInvulnerableBuilder =>
+        Record.Role == SquadRole.Builder &&
+        !Record.IsPendingRescue;
 
     public CompanionMember(CompanionRecord record, WorldSimActor worldActor = null)
     {
@@ -76,6 +106,7 @@ public sealed class CompanionMember
     public Vector3 AnchorOrCurrentPos(Vector3 fallback)
     {
         if (Record.HasAnchor) return new Vector3(Record.AnchorX, Record.AnchorY, Record.AnchorZ);
+        if (BaseAnchorTracker.HasBase) return BaseAnchorTracker.BasePosition;
         if (LiveActor != null) return LiveActor.Position();
         if (WorldActor != null) return WorldActor._position;
         return fallback;
@@ -87,6 +118,8 @@ public sealed class CompanionMember
         Record.AnchorX = pos.x;
         Record.AnchorY = pos.y;
         Record.AnchorZ = pos.z;
+        HasCachedPost = false;
+        IsHoldingAtGoal = false;
     }
 
     public void ClearNavPath()
@@ -97,6 +130,9 @@ public sealed class CompanionMember
         StuckStrikes = 0;
         StuckCheckTime = 0f;
         KiteUntil = 0f;
+        ActiveStairsId = 0;
+        StairPhase = 0;
+        StairStartedAt = 0f;
     }
 
     public void EnsureHandItem(int itemId, bool urgent = false)
@@ -168,17 +204,22 @@ public sealed class CompanionMember
             WorldActor._alwaysRelevant = true;
             if (sim != null)
             {
-                sim.SetActorGpsLocator(WorldActor, SquadConfig.EnableGpsMarkers.Value, 0);
+                bool showGps = Record.IsPendingRescue
+                    ? SquadConfig.ShowUnrecruitedCampMarkers.Value
+                    : SquadConfig.EnableGpsMarkers.Value;
+                sim.SetActorGpsLocator(WorldActor, showGps, 0);
             }
         }
 
         if (LiveActor == null) return;
 
-        EquippedHandItemId = 0;
-        var combatSpec = SquadRoleInfo.GetWeaponSpec(Record.Weapon, Record.Role);
-        EquippedHandItemId = combatSpec.ItemId;
-        SoldierAppearance.ApplySoldierLoadout(LiveActor, RobbyComponent, Record);
-        SquadNet.Event.BroadcastHandItem(Record.UniqueId, combatSpec.ItemId);
+        int itemId = Record.Role == SquadRole.Builder
+            ? ItemTools.Identifiers.RepairTool
+            : SquadRoleInfo.GetWeaponSpec(Record.Weapon, Record.Role).ItemId;
+
+        EquippedHandItemId = itemId;
+        SoldierAppearance.ApplySoldierLoadout(LiveActor, RobbyComponent, Record, itemId);
+        SquadNet.Event.BroadcastHandItem(Record.UniqueId, itemId);
         _loadoutApplied = true;
     }
 
@@ -200,38 +241,68 @@ public sealed class CompanionMember
             LastControlledPointer = LiveActor.Pointer;
             SquadManager.SetControlledPointer(LastControlledPointer, true);
 
-            LiveActor.InterruptCurrentAction(InterruptReason.Unknown);
-            LiveActor.ClearActiveAction();
-            LiveActor.SetCurrentState(Sons.Ai.Vail.State.World, false);
-
-            var anim = LiveActor._animator;
-            if (anim != null)
+            try
             {
-                anim.SetBool("Hide", false);
-                anim.SetBool("Cower", false);
-                anim.SetBool("BackAway", false);
-                anim.SetBool("Attack", false);
+                LiveActor.InterruptCurrentAction(InterruptReason.Unknown);
+                LiveActor.ClearActiveAction();
+                LiveActor.ClearPath();
+                LiveActor.HoldAtTarget();
+                LiveActor.SetCurrentState(Sons.Ai.Vail.State.World, false);
             }
+            catch
+            {
+            }
+
+            TargetAnimSpeed = 0f;
+            CurrentAnimSpeed = 0f;
+            LocomotionState = SoldierLocomotionState.IdleAtPost;
+            ZeroAllActionAnimatorParams(LiveActor._animator);
         }
         else
         {
             ReleaseControlPointer();
             ClearNavPath();
             IsHoldingAtGoal = false;
+            TargetAnimSpeed = 0f;
+            CurrentAnimSpeed = 0f;
+            LocomotionState = SoldierLocomotionState.IdleAtPost;
+            ZeroAllActionAnimatorParams(LiveActor._animator);
+        }
+    }
 
-            var anim = LiveActor._animator;
-            if (anim != null)
+    public void EnforceNativeSilence()
+    {
+        if (LiveActor == null || LiveActor.IsDead()) return;
+
+        try
+        {
+            if (LiveActor._hasPath || LiveActor._hasMoveToTarget)
             {
-                anim.SetBool("Attack", false);
-                anim.SetBool("PointAtEnemies", false);
-                anim.SetBool("PushDoor", false);
-                anim.SetBool("Repair", false);
-                anim.SetBool("BuildFire", false);
-                anim.SetBool("ClearBrush", false);
-                anim.SetBool("CatchFish", false);
-                anim.SetFloat("Speed", 0f);
+                LiveActor.ClearPath();
+                LiveActor.HoldAtTarget();
             }
         }
+        catch
+        {
+        }
+    }
+
+    private static void ZeroAllActionAnimatorParams(Animator anim)
+    {
+        if (anim == null) return;
+        anim.SetBool("Hide", false);
+        anim.SetBool("Cower", false);
+        anim.SetBool("BackAway", false);
+        anim.SetBool("Attack", false);
+        anim.SetBool("PointAtEnemies", false);
+        anim.SetBool("PushDoor", false);
+        anim.SetBool("Repair", false);
+        anim.SetBool("BuildFire", false);
+        anim.SetBool("ClearBrush", false);
+        anim.SetBool("CatchFish", false);
+        anim.SetBool("Emote", false);
+        anim.SetFloat("Speed", 0f);
+        anim.SetFloat("Direction", 0f);
     }
 
     public void ReleaseControlPointer()
