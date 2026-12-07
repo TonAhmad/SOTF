@@ -860,16 +860,33 @@ public static class SquadManager
         if (BoltNetwork.isClient) return;
         SquadConfig.SetBuilderBaseRadius(meters);
         float actual = SquadConfig.GetBuilderBaseRadius();
+        ResetAllBuildersNavigation(clearActiveBlueprint: false);
+        BroadcastCurrentSquad();
+        SquadNet.Event.SendFeedback(requesterId, $"Builder work radius set to {actual:F0}m.");
+    }
+
+    public static void SetBuilderAutoBuild(bool enabled, ulong requesterId)
+    {
+        if (BoltNetwork.isClient) return;
+        SquadConfig.SetBuilderAutoBuild(enabled);
+        ResetAllBuildersNavigation(clearActiveBlueprint: true);
+        BroadcastCurrentSquad();
+        SquadNet.Event.SendFeedback(requesterId, enabled
+            ? "Builders resumed (Auto-Build: ON)."
+            : "Builders paused (Auto-Build: PAUSED).");
+    }
+
+    private static void ResetAllBuildersNavigation(bool clearActiveBlueprint)
+    {
         for (int i = 0; i < Members.Count; i++)
         {
             if (Members[i].Record.Role == SquadRole.Builder)
             {
                 Members[i].IsHoldingAtGoal = false;
                 Members[i].ClearNavPath();
+                if (clearActiveBlueprint) Members[i].ActiveBlueprintId = 0;
             }
         }
-        BroadcastCurrentSquad();
-        SquadNet.Event.SendFeedback(requesterId, $"Builder work radius set to {actual:F0}m.");
     }
 
     public static void UpdateAnchoredSoldiersToBase(Vector3 basePos)

@@ -16,6 +16,7 @@ public static class SquadConfig
     public static ConfigEntry<float> AutoReviveSeconds;
     public static ConfigEntry<float> BuilderSwingInterval;
     public static ConfigEntry<float> BuilderBaseRadius;
+    public static ConfigEntry<bool> BuilderAutoBuild;
     public static ConfigEntry<string> CommandKeyName;
     public static ConfigEntry<bool> UseSoldierBody;
     public static ConfigEntry<float> WalkAnimSpeed;
@@ -93,6 +94,15 @@ public static class SquadConfig
             null);
         BuilderBaseRadius.SetRange(15f, 150f);
 
+        BuilderAutoBuild = Category.CreateEntry(
+            "builder_auto_build",
+            true,
+            "Builder Auto-Build",
+            "Allow Builders to automatically construct blueprints and repair structures at base.",
+            false,
+            false,
+            null);
+
         CommandKeyName = Category.CreateEntry(
             "command_key",
             "K",
@@ -165,6 +175,15 @@ public static class SquadConfig
     {
         if (BuilderBaseRadius == null) return;
         BuilderBaseRadius.Value = System.Math.Clamp(meters, 15f, 150f);
+        Category?.SaveToFile(false);
+    }
+
+    public static bool IsBuilderAutoBuildEnabled() => BuilderAutoBuild?.Value ?? true;
+
+    public static void SetBuilderAutoBuild(bool enabled)
+    {
+        if (BuilderAutoBuild == null) return;
+        BuilderAutoBuild.Value = enabled;
         Category?.SaveToFile(false);
     }
 

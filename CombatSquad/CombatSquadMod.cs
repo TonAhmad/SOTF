@@ -286,6 +286,19 @@ public class CombatSquadMod : SonsMod, ICustomSaveable<SquadSaveData>, IOnBefore
                 SquadManager.SetBuilderRadius(radMeters, SquadNet.Me);
                 break;
 
+            case "build" when parts.Length >= 2:
+            {
+                string mode = parts[1].Trim().ToLowerInvariant();
+                bool enabled = mode switch
+                {
+                    "on" or "true" or "1" or "resume" => true,
+                    "off" or "false" or "0" or "pause" => false,
+                    _ => !SquadConfig.IsBuilderAutoBuildEnabled()
+                };
+                SquadManager.SetBuilderAutoBuild(enabled, SquadNet.Me);
+                break;
+            }
+
             case "dismiss":
             {
                 if (parts.Length >= 2 && parts[1].Equals("all", StringComparison.OrdinalIgnoreCase))
@@ -344,6 +357,6 @@ public class CombatSquadMod : SonsMod, ICustomSaveable<SquadSaveData>, IOnBefore
 
     private static void PrintUsage()
     {
-        RLog.Msg("[CombatSquad] Usage: squad status | camps | blueprints | recruit [instant] [soldier|builder] | role <callsign|all> <soldier|builder> | mode <callsign|all> <accompany|base> | weapon <callsign|all> <weapon> | radius <15-150> | setbase | dismiss [callsign|all] | debug [callsign|all] | inspect");
+        RLog.Msg("[CombatSquad] Usage: squad status | camps | blueprints | recruit [instant] [soldier|builder] | role <callsign|all> <soldier|builder> | mode <callsign|all> <accompany|base> | weapon <callsign|all> <weapon> | radius <15-150> | build <on|off|toggle> | setbase | dismiss [callsign|all] | debug [callsign|all] | inspect");
     }
 }

@@ -134,9 +134,10 @@ public sealed class BuilderRoleBehavior : IRoleBehavior
 
         Vector3 baseAnchor = BaseAnchorTracker.GetBaseOrFallback(member.AnchorOrCurrentPos(pos));
         float scanRadius = SquadConfig.GetBuilderBaseRadius();
+        bool autoBuild = SquadConfig.IsBuilderAutoBuildEnabled();
 
         // 1. Prioritize active player blueprints inside the base (2D horizontal radius)
-        var blueprint = WorldCache.FindNearestBlueprint(baseAnchor, pos, scanRadius);
+        var blueprint = autoBuild ? WorldCache.FindNearestBlueprint(baseAnchor, pos, scanRadius) : null;
         if (blueprint != null && WorldCache.TryGetNextBlueprintIngredient(blueprint, out int nextId, out Vector3 piecePos))
         {
             int bpId = blueprint.GetInstanceID();
@@ -264,7 +265,7 @@ public sealed class BuilderRoleBehavior : IRoleBehavior
         }
 
         // 2. Repair damaged structures inside the base
-        var damaged = WorldCache.FindNearestDamagedStructure(baseAnchor, pos, scanRadius);
+        var damaged = autoBuild ? WorldCache.FindNearestDamagedStructure(baseAnchor, pos, scanRadius) : null;
         if (damaged != null)
         {
             member.ActiveBlueprintId = 0;
@@ -301,11 +302,19 @@ public sealed class BuilderRoleBehavior : IRoleBehavior
             return true;
         }
 
-        // 3. No blueprints or repairs: settle calmly at base post (zero roaming!)
+        // 3. No blueprints or repairs (or Auto-Build paused): settle calmly at base post (zero roaming!)
         if (anim != null) anim.SetBool("Repair", false);
         member.ActiveBlueprintId = 0;
         member.RoleWorkTimer = 0f;
-        if (member.LastBuilderLogKey != "idle")
+        if (!autoBuild)
+        {
+            if (member.LastBuilderLogKey != "paused")
+            {
+                member.LastBuilderLogKey = "paused";
+                RLog.Msg($"[CombatSquad][Builder] {member.Record.Callsign} paused at base (Auto-Build OFF).");
+            }
+        }
+        else if (member.LastBuilderLogKey != "idle")
         {
             member.LastBuilderLogKey = "idle";
             RLog.Msg($"[CombatSquad][Builder] {member.Record.Callsign} idle at base (cachedBlueprints={WorldCache.BlueprintNodes.Count}, base=({baseAnchor.x:F1},{baseAnchor.y:F1},{baseAnchor.z:F1}), pos=({pos.x:F1},{pos.y:F1},{pos.z:F1}), radius={scanRadius:F0}m)");

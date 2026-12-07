@@ -291,12 +291,6 @@ internal static class PatchShoulderTapCanTap
 
 // --- Blueprints, Repairs & Doors WorldCache ---
 
-[HarmonyPatch(typeof(StructureCraftingNode), nameof(StructureCraftingNode.Start))]
-internal static class PatchBlueprintStart
-{
-    private static void Postfix(StructureCraftingNode __instance) => WorldCache.RegisterBlueprint(__instance);
-}
-
 [HarmonyPatch(typeof(StructureCraftingSystem), nameof(StructureCraftingSystem.PlaceStructureNode))]
 internal static class PatchPlaceStructureNode
 {

@@ -2,7 +2,7 @@
   "id": "CombatSquad",
   "name": "Combat Squad",
   "author": "TonAhmad",
-  "version": "0.4.3",
+  "version": "0.4.5",
   "description": "Recruit up to 9 tactical Builders and Soldiers from abandoned camps with automatic Last Slept Base deployment, fast blueprint building, ranged combat, door opening, and multiplayer support.",
   "loaderVersion": "0.8.6",
   "type": "Mod",

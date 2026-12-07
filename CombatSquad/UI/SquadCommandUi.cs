@@ -64,6 +64,7 @@ public static class SquadCommandUi
     private static SBgButtonOptions _stayBaseBtn;
     private static readonly List<SBgButtonOptions> WeaponButtons = new();
     private static readonly List<SBgButtonOptions> RadiusButtons = new();
+    private static SBgButtonOptions _builderToggleBtn;
     private static SBgButtonOptions _dismissButton;
 
     private static LinkUiElement _prompt;
@@ -101,6 +102,7 @@ public static class SquadCommandUi
             _soldierRoleBtn = null;
             _accompanyBtn = null;
             _stayBaseBtn = null;
+            _builderToggleBtn = null;
             _dismissButton = null;
             _selectedStatusLabel = null;
             _roleHintLabel = null;
@@ -498,9 +500,11 @@ public static class SquadCommandUi
             }
             _panel.Add(weaponRow);
 
-            // 7. Builder Work Radius (18px + 38px)
-            _panel.Add(MakeSectionLabel("BUILDER WORK RADIUS (From Base Anchor)"));
+            // 7. Builder Controls & Work Radius (18px + 38px)
+            _panel.Add(MakeSectionLabel("BUILDER CONTROLS & WORK RADIUS (From Base Anchor)"));
             var radiusRow = MakeRow(38f, 8f);
+            _builderToggleBtn = MakeButton("Auto-Build: ON", BtnActive, OnToggleBuilderAutoBuild, fontSize: 12, fixedWidth: 138f);
+            radiusRow.Add(_builderToggleBtn);
             RadiusButtons.Clear();
             for (int i = 0; i < BuilderRadiusPresets.Length; i++)
             {
@@ -671,6 +675,15 @@ public static class SquadCommandUi
             SetButtonColor(WeaponButtons[i], active ? BtnActive : BtnNormal);
         }
 
+        bool autoBuild = SquadConfig.IsBuilderAutoBuildEnabled();
+        if (_builderToggleBtn != null)
+        {
+            SetButtonLabelAndColor(
+                _builderToggleBtn,
+                autoBuild ? "Auto-Build: ON" : "Auto-Build: OFF",
+                autoBuild ? BtnActive : BtnDanger);
+        }
+
         float currentRadius = SquadConfig.GetBuilderBaseRadius();
         for (int i = 0; i < BuilderRadiusPresets.Length && i < RadiusButtons.Count; i++)
         {
@@ -743,6 +756,13 @@ public static class SquadCommandUi
     {
         _dismissArmed = false;
         SquadNet.Event.RequestSetBuilderRadius(meters);
+        RefreshPanelUi();
+    }
+
+    private static void OnToggleBuilderAutoBuild()
+    {
+        _dismissArmed = false;
+        SquadNet.Event.RequestSetBuilderAutoBuild(!SquadConfig.IsBuilderAutoBuildEnabled());
         RefreshPanelUi();
     }
 

@@ -31,7 +31,8 @@ public class SquadNet : Packets.NetEvent
         DismissMember = 11,
         ShotFx = 12,
         HandItemSync = 13,
-        SetBuilderRadius = 14
+        SetBuilderRadius = 14,
+        SetBuilderAutoBuild = 15
     }
 
     public static readonly SquadNet Event = new();
@@ -161,6 +162,20 @@ public class SquadNet : Packets.NetEvent
         Send(p);
     }
 
+    public void RequestSetBuilderAutoBuild(bool enabled)
+    {
+        if (!BoltNetwork.isClient)
+        {
+            SquadManager.SetBuilderAutoBuild(enabled, Me);
+            return;
+        }
+
+        var p = NewPacket(2, GlobalTargets.OnlyServer);
+        p.Packet.WriteByte((byte)Kind.SetBuilderAutoBuild);
+        p.Packet.WriteBool(enabled);
+        Send(p);
+    }
+
     public void RequestDismiss(int uniqueId)
     {
         if (!BoltNetwork.isClient)
@@ -222,12 +237,13 @@ public class SquadNet : Packets.NetEvent
         if (!BoltNetwork.isServer) return;
 
         int count = records.Count;
-        int size = 22 + count * 84;
+        int size = 23 + count * 84;
         var p = NewPacket(size, GlobalTargets.Others);
         p.Packet.WriteByte((byte)Kind.SquadSync);
         p.Packet.WriteBool(BaseAnchorTracker.HasBase);
         WriteVec3(p.Packet, BaseAnchorTracker.BasePosition);
         p.Packet.WriteFloat(SquadConfig.GetBuilderBaseRadius());
+        p.Packet.WriteBool(SquadConfig.IsBuilderAutoBuildEnabled());
         p.Packet.WriteInt(count);
         for (int i = 0; i < count; i++)
         {
@@ -364,6 +380,13 @@ public class SquadNet : Packets.NetEvent
                 break;
             }
 
+            case Kind.SetBuilderAutoBuild when BoltNetwork.isServer:
+            {
+                bool enabled = packet.ReadBool();
+                SquadManager.SetBuilderAutoBuild(enabled, PlayerOf(from));
+                break;
+            }
+
             case Kind.OpenRecruitChoice when BoltNetwork.isClient:
             {
                 int uid = packet.ReadInt();
@@ -386,6 +409,9 @@ public class SquadNet : Packets.NetEvent
                 {
                     SquadConfig.SetBuilderBaseRadius(radius);
                 }
+
+                bool autoBuild = packet.ReadBool();
+                SquadConfig.SetBuilderAutoBuild(autoBuild);
 
                 int count = packet.ReadInt();
                 var records = new List<CompanionRecord>(System.Math.Max(0, count));

@@ -3,6 +3,8 @@ using System.Text;
 using Construction;
 using RedLoader;
 using Sons.Crafting.Structures;
+using TheForest.Player.Actions;
+using TheForest.Utils;
 using TheForest.World;
 using UnityEngine;
 
@@ -33,7 +35,6 @@ public static class WorldCache
     private static bool _initialScanScheduled;
     private static float _nextDoorRefreshTime;
     private static float _nextBlueprintRefreshTime;
-    private static float _nextSceneFallbackScanTime;
 
     public static void Reset()
     {
@@ -57,7 +58,6 @@ public static class WorldCache
         _initialScanScheduled = false;
         _nextDoorRefreshTime = 0f;
         _nextBlueprintRefreshTime = 0f;
-        _nextSceneFallbackScanTime = 0f;
     }
 
     public static void ScheduleInitialScan()
@@ -114,24 +114,24 @@ public static class WorldCache
 
     public static void RefreshBlueprintsNow()
     {
+        SyncActiveBlueprintsFromSystem();
+    }
+
+    private static void SyncActiveBlueprintsFromSystem()
+    {
         try
         {
-            var liveNodes = StructureCraftingNode.StructureNodes;
-            if (liveNodes != null)
-            {
-                for (int i = 0; i < liveNodes.Count; i++) RegisterBlueprint(liveNodes[i], trustedLive: true);
-            }
-
             if (StructureCraftingSystem.TryGetInstance(out var sys) && sys != null && sys._activeStructureNodes != null)
             {
                 var sysNodes = sys._activeStructureNodes;
                 for (int i = 0; i < sysNodes.Count; i++) RegisterBlueprint(sysNodes[i], trustedLive: true);
+                return;
             }
 
-            var sceneNodes = UnityEngine.Object.FindObjectsOfType<StructureCraftingNode>();
-            if (sceneNodes != null)
+            var liveNodes = StructureCraftingNode.StructureNodes;
+            if (liveNodes != null)
             {
-                for (int i = 0; i < sceneNodes.Length; i++) RegisterBlueprint(sceneNodes[i], trustedLive: false);
+                for (int i = 0; i < liveNodes.Count; i++) RegisterBlueprint(liveNodes[i], trustedLive: true);
             }
         }
         catch
@@ -172,9 +172,103 @@ public static class WorldCache
         }
     }
 
+    private static bool IsUnplacedPreviewBlueprint(StructureCraftingNode node)
+    {
+        if (node == null) return true;
+        try
+        {
+            var placeAction = LocalPlayer.Inventory?._playerStructurePlaceAction;
+            if (placeAction == null) return false;
+
+            if (placeAction._defaultPlaceOperation?.PreviewStructureNode is { } singlePreview &&
+                singlePreview.Pointer == node.Pointer)
+            {
+                return true;
+            }
+
+            if (placeAction._treeStructurePlaceOperation?.PreviewStructureNode is { } treePreview &&
+                treePreview.Pointer == node.Pointer)
+            {
+                return true;
+            }
+
+            var batches = placeAction._multiplePlaceOperation?._nodesBetweenPoints;
+            if (batches != null)
+            {
+                for (int i = 0; i < batches.Count; i++)
+                {
+                    var row = batches[i];
+                    if (row == null) continue;
+                    for (int j = 0; j < row.Count; j++)
+                    {
+                        var elem = row[j];
+                        if (elem != null && elem.Pointer == node.Pointer) return true;
+                    }
+                }
+            }
+
+            if (placeAction.InPlacementMode && !IsInActiveStructureNodes(node.Pointer))
+            {
+                return true;
+            }
+        }
+        catch
+        {
+        }
+        return false;
+    }
+
+    private static bool IsInActiveStructureNodes(IntPtr ptr)
+    {
+        if (ptr == IntPtr.Zero) return false;
+        try
+        {
+            if (StructureCraftingSystem.TryGetInstance(out var sys) && sys != null && sys._activeStructureNodes != null)
+            {
+                var sysNodes = sys._activeStructureNodes;
+                for (int i = 0; i < sysNodes.Count; i++)
+                {
+                    var n = sysNodes[i];
+                    if (n != null && n.Pointer == ptr) return true;
+                }
+                return false;
+            }
+        }
+        catch
+        {
+        }
+        return true;
+    }
+
+    public static bool IsPlacedActiveBlueprint(StructureCraftingNode node)
+    {
+        if (node == null || node.gameObject == null || !node.gameObject.activeInHierarchy) return false;
+        try
+        {
+            if (node._pendingDestroy) return false;
+        }
+        catch
+        {
+            return false;
+        }
+
+        if (IsUnplacedPreviewBlueprint(node)) return false;
+
+        return IsInActiveStructureNodes(node.Pointer);
+    }
+
     public static void RegisterBlueprint(StructureCraftingNode node, bool trustedLive = false)
     {
         if (node == null || node.gameObject == null || !node.gameObject.scene.IsValid()) return;
+        try
+        {
+            if (node._pendingDestroy) return;
+        }
+        catch
+        {
+            return;
+        }
+        if (IsUnplacedPreviewBlueprint(node)) return;
         if (!trustedLive && IsTemplatePrefab(node.gameObject)) return;
         if (BlueprintIds.Add(node.GetInstanceID())) BlueprintNodes.Add(node);
     }
@@ -300,7 +394,7 @@ public static class WorldCache
     {
         itemId = 0;
         targetPos = Vector3.zero;
-        if (node == null || node.gameObject == null || !node.gameObject.activeInHierarchy || IsBlueprintCompleteSafe(node))
+        if (!IsPlacedActiveBlueprint(node) || IsBlueprintCompleteSafe(node))
         {
             return false;
         }
@@ -415,7 +509,7 @@ public static class WorldCache
     public static bool TryContributeToBlueprint(StructureCraftingNode node, int preferredId, out int addedId)
     {
         addedId = 0;
-        if (node == null || node.gameObject == null || !node.gameObject.activeInHierarchy || IsBlueprintCompleteSafe(node))
+        if (!IsPlacedActiveBlueprint(node) || IsBlueprintCompleteSafe(node))
         {
             return false;
         }
@@ -520,42 +614,7 @@ public static class WorldCache
         float bestBuilderSqr = float.MaxValue;
         StructureCraftingNode best = null;
 
-        try
-        {
-            var liveNodes = StructureCraftingNode.StructureNodes;
-            if (liveNodes != null)
-            {
-                for (int i = 0; i < liveNodes.Count; i++)
-                {
-                    RegisterBlueprint(liveNodes[i], trustedLive: true);
-                }
-            }
-
-            if (StructureCraftingSystem.TryGetInstance(out var sys) && sys != null && sys._activeStructureNodes != null)
-            {
-                var sysNodes = sys._activeStructureNodes;
-                for (int i = 0; i < sysNodes.Count; i++)
-                {
-                    RegisterBlueprint(sysNodes[i], trustedLive: true);
-                }
-            }
-
-            if (BlueprintNodes.Count == 0 && Time.time >= _nextSceneFallbackScanTime)
-            {
-                _nextSceneFallbackScanTime = Time.time + 2.5f;
-                var sceneNodes = UnityEngine.Object.FindObjectsOfType<StructureCraftingNode>();
-                if (sceneNodes != null)
-                {
-                    for (int i = 0; i < sceneNodes.Length; i++)
-                    {
-                        RegisterBlueprint(sceneNodes[i], trustedLive: false);
-                    }
-                }
-            }
-        }
-        catch
-        {
-        }
+        SyncActiveBlueprintsFromSystem();
 
         for (int i = BlueprintNodes.Count - 1; i >= 0; i--)
         {
@@ -566,6 +625,7 @@ public static class WorldCache
                 continue;
             }
 
+            if (!IsPlacedActiveBlueprint(n)) continue;
             int instId = n.GetInstanceID();
             if (IsBlueprintTemporarilySkipped(instId)) continue;
             if (!TryGetNextBlueprintIngredient(n, out _, out Vector3 piecePos)) continue;
@@ -692,7 +752,7 @@ public static class WorldCache
         for (int i = 0; i < BlueprintNodes.Count; i++)
         {
             var n = BlueprintNodes[i];
-            if (n == null || !n.gameObject.activeInHierarchy) continue;
+            if (!IsPlacedActiveBlueprint(n)) continue;
             bool complete = IsBlueprintCompleteSafe(n);
             if (complete) continue;
 
